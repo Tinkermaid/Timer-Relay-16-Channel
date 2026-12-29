@@ -1,0 +1,9 @@
+.pio
+.vscode
+
+secrets.h
+secrets.local.h
+*.swp
+*~
+.DS_Store
+Thumbs.db
