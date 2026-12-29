@@ -3852,6 +3852,7 @@ const char help_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <p>This is free software under the <strong>GPLv3</strong> licence: you may use, study, change and share it. If you pass it on, pass on the same freedoms and the source code too.</p>
 
 <h2 style="margin-top:22px">Support this project</h2>
+<p>You can download the code from Github: https://github.com/Tinkermaid/Timer-Relay-16-Channel</p>
 <p>This program is large, nearly 10.000 Lines of code. Despite AI it was still weeks of work. If you like my Universal switch board or use it, a small donation would be very much appreciated.</p>
 <p>Please donate via Paypal to:</p>
 <p style="font-size:18px"><a href="https://www.paypal.com/donate/?business=Lisas4%40hotmail.com" target="_blank" rel="noopener">Lisas4@hotmail.com</a></p>
