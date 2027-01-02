@@ -1,3 +1,5 @@
+**New board?** Download [FirstInstall.bin](https://github.com/Tinkermaid/Timer-Relay-16-Channel/releases/tag/FirstInstall)
+
 <main>
 <div id="pg-quickstart" style="display: none;">
 <div id="quickstart" style="background:linear-gradient(135deg,#1565C0,#42A5F5);color:#fff;border-radius:12px;padding:26px 22px;margin-bottom:16px">
