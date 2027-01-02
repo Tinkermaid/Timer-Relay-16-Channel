@@ -3051,13 +3051,14 @@ const char system_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <div class="card fcrd" style="margin-bottom:14px">
 <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;cursor:pointer;margin:0"><input type="checkbox" autocomplete="off" style="width:auto;margin:0" onchange="openBox(this)"> <span data-i18n="upd_t">Firmware update</span> <span id="ghBadge" style="color:#2E7D32;font-size:12px"></span></label>
 <div style="display:none;margin-top:12px">
-<p style="color:#90A4AE;font-size:12px;margin-bottom:10px" data-i18n="upd_h">Choose the file firmware.bin. All relays are off during the update, then the device restarts. Your settings are kept.</p>
+<p style="color:#90A4AE;font-size:12px;margin-bottom:10px" data-i18n="upd_h">All relays are off during an update, then the device restarts. Your settings are kept.</p>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;font-size:12px;color:#607D8B">
 <strong id="ghVer"></strong>
 <button type="button" class="btn baut" onclick="ghCheck()" data-i18n="gh_check">Check GitHub now</button>
 <button type="button" class="btn bsave" id="ghInst" style="width:auto;margin:0;display:none" onclick="ghInstall()" data-i18n="gh_inst">Install</button>
 <span id="ghState"></span>
 </div>
+<p style="color:#90A4AE;font-size:12px;margin-bottom:6px" data-i18n="upd_file">Or choose the file firmware.bin from your computer.</p>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
 <input type="file" id="fwFile" accept=".bin" style="max-width:100%;font-size:12px">
 <button type="button" class="btn baut" id="fwBtn" onclick="updateFw()" data-i18n="upd_btn">Update</button>

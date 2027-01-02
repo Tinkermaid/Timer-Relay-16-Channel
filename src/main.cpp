@@ -43,7 +43,7 @@ Preferences preferences;
 #define NVS_NAMESPACE "relay16"
 #define EEPROM_MAGIC   0x1234
 #define EEPROM_VERSION 14
-#define FW_VERSION     "1.1.0"   // raise this for every GitHub release
+#define FW_VERSION     "1.1.1"   // raise this for every GitHub release
 #define EXT_CFG_MAGIC  0xEC
 #define RELAY_CONFIG_MAGIC 0x1CE5
 
