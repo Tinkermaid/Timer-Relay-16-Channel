@@ -43,7 +43,7 @@ Preferences preferences;
 #define NVS_NAMESPACE "relay16"
 #define EEPROM_MAGIC   0x1234
 #define EEPROM_VERSION 14
-#define FW_VERSION     "1.1.1"   // raise this for every GitHub release
+#define FW_VERSION     "1.1.2"   // raise this for every GitHub release
 #define EXT_CFG_MAGIC  0xEC
 #define RELAY_CONFIG_MAGIC 0x1CE5
 
@@ -157,6 +157,10 @@ bool mcp3Present = false;
 #define SENSOR_TYPE_ADS1115   5
 #define SENSOR_TYPE_MAX31865  6
 #define SENSOR_TYPE_MCP3008   7
+#define SENSOR_TYPE_BME2_T    8     // second BME280
+#define SENSOR_TYPE_BME2_H    9
+#define SENSOR_TYPE_AM_T      10    // AM2320
+#define SENSOR_TYPE_AM_H      11
 #define SENSOR_MAGIC 0x5E05
 #define SENSOR_MAGIC_OLD 0x5E05
 
@@ -169,6 +173,10 @@ bool mcp3Present = false;
 #define SENSOR_BASE_ADS1115  20    // 20..31 (3 devices x 4 channels)
 #define SENSOR_BASE_MAX31865 32
 #define SENSOR_BASE_MCP3008  33    // 33..40 (1 device, 8 channels)
+#define SENSOR_BASE_BME2_T   41    // second BME280
+#define SENSOR_BASE_BME2_H   42
+#define SENSOR_BASE_AM_T     43    // AM2320
+#define SENSOR_BASE_AM_H     44
 
 // SPI pins for MAX31865 + MCP3008
 #define SPI_SCK_PIN   12
@@ -176,6 +184,7 @@ bool mcp3Present = false;
 #define SPI_MISO_PIN  13
 #define MAX31865_CS   10
 #define MCP3008_CS    3
+#define AM_PIN        43    // AM2320 data
 
 struct SensorConfig {
     uint8_t type;
@@ -242,6 +251,8 @@ static unsigned long manualEventTime = 0;
 static uint8_t manualEventChannel = 255;
 static bool manualEventState = false;
 static uint8_t drawnScreen = 255;
+static uint8_t mcpUsed = 0, mcpMissing = 0;     // bit 0 = MCP1, 1 = MCP2, 2 = MCP3
+static bool    mcpListShowing = false;
 static uint8_t drawnArg = 255;
 static unsigned long lastRedrawAt = 0;
 
@@ -518,6 +529,10 @@ struct RelayCounters {
 } __attribute__((packed));
 RelayCounters relayCounters;
 
+// Hidden buttons, independent of the relays (kept as text in NVS "btn_hid")
+static uint16_t btnHiddenMask = 0;
+static inline bool isBtnHidden(int b) { return b >= 0 && b < 16 && (btnHiddenMask & (1 << b)); }
+
 // Hidden relay mask (persisted in extConfig.reserved[0..1])
 static uint16_t relayHiddenMask = 0;
 
@@ -665,6 +680,7 @@ void loadButtonNames();
 void saveButtonNames();
 void initButtonNameDefaults();
 void handleGetButtons();
+void handleButtonHide();
 void handleButtonName();
 void initConditionDefaults(int relayIdx);
 void loadConditions();
@@ -2389,7 +2405,8 @@ static bool     pageVisited = false;
 #define NO_LONG 0xFFFFFFFFUL    // long-press field left empty
 static uint32_t manStart[16];
 static bool     manOn[16];
-extern bool bme280Present, bh1750Present, ads1115Present[3];
+extern bool amOn, amError;
+extern bool bme280Present, bme280bPresent, bh1750Present, ads1115Present[3];
 
 void loadBtnCfg() {
     bool ok = false;
@@ -2467,7 +2484,7 @@ void btnEdge(int b, bool pressed) {
         btnDownAt[b] = millis();
         btnLongDone[b] = false;
         // hidden relay, or another button holds this relay: ignore this press
-        btnIgnored[b] = r >= gpioConfig.count || isRelayHidden(r) || (btnOwner[r] >= 0 && btnOwner[r] != b);
+        btnIgnored[b] = isBtnHidden(b) || r >= gpioConfig.count || isRelayHidden(r) || (btnOwner[r] >= 0 && btnOwner[r] != b);
         if (btnIgnored[b]) return;
         updateScheduleCache();
         btnOwner[r] = b;
@@ -2529,13 +2546,50 @@ void btnTick() {
 
 void handleButtonPage() { server.send_P(200, "text/html", button_html); }
 
+void saveBtnHidden() {
+    preferences.begin(NVS_NAMESPACE, false);
+    preferences.putString("btn_hid", String(btnHiddenMask));
+    preferences.end();
+}
+
+// first start: hide exactly the buttons whose relay is hidden, so nothing changes
+void loadBtnHidden() {
+    preferences.begin(NVS_NAMESPACE, true);
+    bool known = preferences.isKey("btn_hid");
+    if (known) btnHiddenMask = (uint16_t)preferences.getString("btn_hid", "0").toInt();
+    preferences.end();
+    if (known) return;
+    btnHiddenMask = 0;
+    for (int b = 0; b < 16; b++)
+        if (isRelayHidden(btnCfg[b].r)) btnHiddenMask |= 1 << b;
+    saveBtnHidden();
+}
+
+void handleButtonHide() {
+    int b = server.hasArg("b") ? server.arg("b").toInt() : -1;
+    if (b < 0 || b > 15 || !server.hasArg("h")) { server.send(400, "text/plain", "bad button"); return; }
+    if (server.arg("h") == "1") {
+        int r = btnCfg[b].r;
+        if (r < 16 && btnOwner[r] == b) {          // let go of what this button is doing
+            if (runType[r] || buttonOverrideOn[r] || buttonForceOff[r]) endRun(r, false);
+            btnOwner[r] = -1;
+        }
+        btnIgnored[b] = btnDown[b];
+        btnHiddenMask |= 1 << b;
+    } else {
+        btnHiddenMask &= ~(1 << b);
+    }
+    saveBtnHidden();
+    server.send(200, "text/plain", "ok");
+}
+
 void handleGetBtnCfg() {
     static char j[2048];
     int n = 0;
     for (int i = 0; i < 16; i++) {
         const BtnCfg& c = btnCfg[i];
-        n += snprintf(j + n, sizeof(j) - n, "%c{\"r\":%u,\"sa\":%u,\"la\":%u,\"ss\":%u,\"sl\":%u,\"lt\":%ld,\"on\":%lu,\"pon\":%lu,\"poff\":%lu}",
-                      i ? ',' : '[', c.r, c.sa, c.la, c.ss, c.sl, c.lt == NO_LONG ? -1L : (long)c.lt,
+        n += snprintf(j + n, sizeof(j) - n, "%c{\"h\":%u,\"r\":%u,\"sa\":%u,\"la\":%u,\"ss\":%u,\"sl\":%u,\"lt\":%ld,\"on\":%lu,\"pon\":%lu,\"poff\":%lu}",
+                      i ? ',' : '[', isBtnHidden(i) ? 1 : 0, c.r, c.sa, c.la, c.ss, c.sl, c.lt == NO_LONG ? -1L : (long)c.lt,
                       (unsigned long)c.onS, (unsigned long)c.pOn, (unsigned long)c.pOff);
     }
     snprintf(j + n, sizeof(j) - n, "]");
@@ -2569,7 +2623,7 @@ void handleSetBtnCfg() {
 }
 
 static bool nothingConnected() {
-    return !mcp1Present && !mcp2Present && !mcp3Present && !bme280Present && !bh1750Present
+    return !mcp1Present && !mcp2Present && !mcp3Present && !bme280Present && !bme280bPresent && !bh1750Present && !amOn
         && !ads1115Present[0] && !ads1115Present[1] && !ads1115Present[2];
 }
 
@@ -3384,7 +3438,7 @@ static bool touchRead(int &x, int &up) {
 
 // the relay's first button; -1 if no button is assigned to it
 static int firstButton(int r) {
-    for (int b = 0; b < 16; b++) if (btnCfg[b].r == r) return b;
+    for (int b = 0; b < 16; b++) if (btnCfg[b].r == r && !isBtnHidden(b)) return b;
     return -1;
 }
 
@@ -3450,6 +3504,7 @@ void touchTick() {
     int x = 0, y = 0;
     bool touching = touchRead(x, y);
     if (!pageVisited && nothingConnected()) return;     // start screen
+    if (mcpListShowing && !down) return;                // no touching what is not visible
 
     if (touching) {
         lastTouchAt = now;
@@ -3509,6 +3564,15 @@ void touchTick() {
 }
 
 // draws the page the user stopped on
+// sends the picture to the screen, with the AM2320 message on top if needed
+static void pushScreen() {
+    if (amError) {
+        spr.fillRect(0, 150, 320, 20, TFT_RED);
+        drawUTF8(tr(STR_AMFAIL), 160, 160, MC_DATUM, 0, TFT_WHITE);
+    }
+    spr.pushSprite(0, 0);
+}
+
 static void drawHeldPage(unsigned long now) {
     if ((holdType >= HOLD_RELAY && isRelayHidden(holdArg)) ||
         (holdType == HOLD_SENSOR && holdArg > sensorPageCount())) { holdType = HOLD_CLOCK; holdArg = 0; }
@@ -3521,15 +3585,36 @@ static void drawHeldPage(unsigned long now) {
     else                                 drawChannelSetting(holdArg);
     spr.fillRect(298, 150, 4, 14, COL_GREY);             // pause mark
     spr.fillRect(306, 150, 4, 14, COL_GREY);
-    spr.pushSprite(0, 0);
+    pushScreen();
+}
+
+// red page: the MCP boards that are in use but do not answer
+static void drawMcpList() {
+    spr.fillSprite(TFT_RED);
+    drawUTF8(tr(STR_NOCONN), 160, 24, MC_DATUM, 1, TFT_WHITE);
+    int y = 70;
+    for (int i = 0; i < 3; i++)
+        if (mcpMissing & (1 << i)) { drawUTF8(tr(STR_MCP1 + i), 160, y, MC_DATUM, 1, TFT_WHITE); y += 32; }
 }
 
 void displayTick() {
     if (!displayReady) return;
     unsigned long now = millis();
 
+    // missing MCP boards: the red list for 4 s, then the normal screen for 4 s
+    if (mcpMissing && (now / 4000) % 2 == 0) {
+        if (drawnScreen != 203 || drawnArg != mcpMissing) {
+            drawnScreen = 203; drawnArg = mcpMissing;
+            drawMcpList(); pushScreen();
+        }
+        mcpListShowing = true;
+        rotationStepStart = now;             // the rotation waits
+        return;
+    }
+    if (mcpListShowing) { mcpListShowing = false; drawnScreen = 255; }
+
     if (!pageVisited && nothingConnected()) {
-        if (drawnScreen != 201) { drawnScreen = 201; drawStartScreen(); spr.pushSprite(0, 0); }
+        if (drawnScreen != 201) { drawnScreen = 201; drawStartScreen(); pushScreen(); }
         return;
     }
 
@@ -3553,7 +3638,7 @@ void displayTick() {
                 case SCREEN_LIST:      drawMultiManualList(); break;
                 case SCREEN_COND_FAIL: drawConditionNotMet(wantArg); break;
             }
-            spr.pushSprite(0, 0);
+            pushScreen();
         }
         rotationStep = 0;
         rotationStepStart = now;
@@ -3570,7 +3655,7 @@ void displayTick() {
                 drawnArg = sensorPage;
                 lastRedrawAt = now;
                 drawSensorPage(sensorPage - 1);
-                spr.pushSprite(0, 0);
+                pushScreen();
             }
             return;
         }
@@ -3606,7 +3691,7 @@ void displayTick() {
         lastRedrawAt = now;
         if (curScreen == 0) drawClock();
         else drawChannelSetting(curArg);
-        spr.pushSprite(0, 0);
+        pushScreen();
     }
 
     if (rotationStep == 0) {
@@ -3703,8 +3788,32 @@ void initSensorDefaults(int idx) {
         sensors[idx].rawLow = 0.0f; sensors[idx].rawHigh = 3.3f;
         sensors[idx].scaledLow = 0.0f; sensors[idx].scaledHigh = 3.3f;
         snprintf(sensors[idx].unit, 8, "V");
+    } else if (idx == SENSOR_BASE_BME2_T) {
+        sensors[idx].type = SENSOR_TYPE_BME2_T; sensors[idx].pin = 0;
+        snprintf(sensors[idx].name, 16, "Temp 2");
+        sensors[idx].rawLow = -40.0f; sensors[idx].rawHigh = 85.0f;
+        sensors[idx].scaledLow = -40.0f; sensors[idx].scaledHigh = 85.0f;
+        snprintf(sensors[idx].unit, 8, "C");
+    } else if (idx == SENSOR_BASE_BME2_H) {
+        sensors[idx].type = SENSOR_TYPE_BME2_H; sensors[idx].pin = 0;
+        snprintf(sensors[idx].name, 16, "Humidity 2");
+        sensors[idx].rawLow = 0.0f; sensors[idx].rawHigh = 100.0f;
+        sensors[idx].scaledLow = 0.0f; sensors[idx].scaledHigh = 100.0f;
+        snprintf(sensors[idx].unit, 8, "%");
+    } else if (idx == SENSOR_BASE_AM_T) {
+        sensors[idx].type = SENSOR_TYPE_AM_T; sensors[idx].pin = 0;
+        snprintf(sensors[idx].name, 16, "Temp 3");
+        sensors[idx].rawLow = -40.0f; sensors[idx].rawHigh = 80.0f;
+        sensors[idx].scaledLow = -40.0f; sensors[idx].scaledHigh = 80.0f;
+        snprintf(sensors[idx].unit, 8, "C");
+    } else if (idx == SENSOR_BASE_AM_H) {
+        sensors[idx].type = SENSOR_TYPE_AM_H; sensors[idx].pin = 0;
+        snprintf(sensors[idx].name, 16, "Humidity 3");
+        sensors[idx].rawLow = 0.0f; sensors[idx].rawHigh = 100.0f;
+        sensors[idx].scaledLow = 0.0f; sensors[idx].scaledHigh = 100.0f;
+        snprintf(sensors[idx].unit, 8, "%");
     } else {
-        // spare 41-47
+        // spare 45-47
         sensors[idx].type = SENSOR_TYPE_MCP3;
         sensors[idx].pin = idx;
         snprintf(sensors[idx].name, 16, "Spare %d", idx + 1);
@@ -3724,7 +3833,20 @@ void loadSensorConfigs() {
         for (int i = 0; i < MAX_SENSORS; i++) {
             if (sensors[i].magic != SENSOR_MAGIC) { valid = false; break; }
         }
-        if (valid) return;
+        if (valid) {
+            if (sensors[SENSOR_BASE_AM_T].type != SENSOR_TYPE_AM_T) {     // spare before
+                initSensorDefaults(SENSOR_BASE_AM_T);
+                initSensorDefaults(SENSOR_BASE_AM_H);
+                saveSensorConfigs();
+            }
+            // in older versions the second BME280 places were spare
+            if (sensors[SENSOR_BASE_BME2_T].type != SENSOR_TYPE_BME2_T) {
+                initSensorDefaults(SENSOR_BASE_BME2_T);
+                initSensorDefaults(SENSOR_BASE_BME2_H);
+                saveSensorConfigs();
+            }
+            return;
+        }
         for (int i = 0; i < MAX_SENSORS; i++) initSensorDefaults(i);
         saveSensorConfigs();
         return;
@@ -3758,6 +3880,17 @@ void saveSensorConfigs() {
 // =============================================================================
 Adafruit_BME280    bme280;
 bool               bme280Present = false;
+Adafruit_BME280    bme280b;                 // second BME280
+bool               bme280bPresent = false;
+static uint8_t     bmeAddr = 0x76;          // address of the first one, the second uses the other
+static bool i2cAnswers(uint8_t addr);
+
+// true if this BME280 answers; starts it when it was just plugged in
+static bool bmeReady(Adafruit_BME280& dev, bool& ok, uint8_t addr) {
+    if (!i2cAnswers(addr)) { ok = false; return false; }
+    if (!ok) ok = dev.begin(addr);
+    return ok;
+}
 
 Adafruit_ADS1115   ads1115_dev[3];
 bool               ads1115Present[3] = {false, false, false};
@@ -3778,17 +3911,21 @@ void initSensorDrivers() {
     // SPI bus for MAX31865 + MCP3008
     SPI.begin(SPI_SCK_PIN, SPI_MISO_PIN, SPI_MOSI_PIN, -1);
 
-    // BME280 on I2C (0x76 default, 0x77 alt)
-    if (bme280.begin(0x76)) {
-        bme280Present = true;
-        Serial.println("BME280 OK at 0x76");
-    } else if (bme280.begin(0x77)) {
-        bme280Present = true;
-        Serial.println("BME280 OK at 0x77");
-    } else {
-        bme280Present = false;
-        Serial.println("BME280 not found");
+    // BME280 on I2C: the first one keeps its address (0x76 or 0x77), so the two can never swap
+    preferences.begin(NVS_NAMESPACE, true);
+    uint8_t saved = preferences.getUChar("bme1", 0);
+    preferences.end();
+    if (saved == 0x76 || saved == 0x77) bmeAddr = saved;
+    else if (i2cAnswers(0x76) || i2cAnswers(0x77)) {
+        bmeAddr = i2cAnswers(0x76) ? 0x76 : 0x77;
+        preferences.begin(NVS_NAMESPACE, false);
+        preferences.putUChar("bme1", bmeAddr);
+        preferences.end();
     }
+    bool first  = bmeReady(bme280,  bme280Present,  bmeAddr);
+    bool second = bmeReady(bme280b, bme280bPresent, bmeAddr ^ 1);   // 0x76 <-> 0x77
+    Serial.printf("BME280 #1 at 0x%02X %s, #2 at 0x%02X %s\n",
+                  bmeAddr, first ? "OK" : "not found", bmeAddr ^ 1, second ? "OK" : "not found");
 
     // ADS1115 at 0x48, 0x49, 0x4A
     const uint8_t adsAddrs[3] = {0x48, 0x49, 0x4A};
@@ -3826,6 +3963,11 @@ void initSensorDrivers() {
     mcp3008Present = true;   // Adafruit lib has no detection; assume present
     Serial.println("MCP3008 initialized");
 
+    preferences.begin(NVS_NAMESPACE, true);
+    amOn = preferences.getString("am_on", "0") == "1";
+    preferences.end();
+    pinMode(AM_PIN, INPUT_PULLUP);
+
     memset(sensorCacheTime, 0, sizeof(sensorCacheTime));
 }
 
@@ -3835,18 +3977,91 @@ static bool i2cAnswers(uint8_t addr) {
     return Wire.endTransmission() == 0;
 }
 
+// =============================================================================
+//  AM2320 in single-wire mode on AM_PIN (SCL of the sensor to GND)
+// =============================================================================
+bool  amOn = false, amError = false;
+static float   amTemp = NAN, amHum = NAN;
+static uint8_t amFails = 0;
+
+// waits while the line stays at "level"; false if that takes too long
+static bool amWait(int level, uint32_t maxUs) {
+    uint32_t start = micros();
+    while (digitalRead(AM_PIN) == level) if (micros() - start > maxUs) return false;
+    return true;
+}
+
+static bool amRead(float& t, float& h) {
+    uint8_t d[5] = {0};
+    pinMode(AM_PIN, OUTPUT);                 // start signal
+    digitalWrite(AM_PIN, LOW);
+    delayMicroseconds(1200);
+    pinMode(AM_PIN, INPUT_PULLUP);
+    delayMicroseconds(10);
+    noInterrupts();                          // about 5 ms, the bits are timed
+    bool ok = amWait(HIGH, 100) && amWait(LOW, 120) && amWait(HIGH, 120);
+    for (int i = 0; ok && i < 40; i++) {
+        ok = amWait(LOW, 100);
+        uint32_t start = micros();
+        ok = ok && amWait(HIGH, 120);
+        if (micros() - start > 45) d[i / 8] |= 0x80 >> (i % 8);   // long pulse = 1
+    }
+    interrupts();
+    if (!ok || (uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;
+    float hum  = ((d[0] << 8) | d[1]) / 10.0f;
+    float temp = (((d[2] & 0x7F) << 8) | d[3]) / 10.0f;
+    if (d[2] & 0x80) temp = -temp;
+    if (hum > 100.0f || temp > 85.0f || (hum == 0.0f && temp == 0.0f)) return false;
+    t = temp; h = hum;
+    return true;
+}
+
+static void amTick() {
+    static unsigned long last = 0;
+    if (!amOn || millis() - last < 3000) return;
+    last = millis();
+    float t, h;
+    if (amRead(t, h)) {
+        amTemp = t; amHum = h; amFails = 0;
+        if (amError) { amError = false; drawnScreen = 255; }
+        return;
+    }
+    if (amFails < 3) amFails++;
+    if (amFails >= 3) {                      // three times in a row: report it
+        amTemp = amHum = NAN;
+        if (!amError) { amError = true; drawnScreen = 255; Serial.println("AM2320 not answering"); }
+    }
+}
+
+static void amSend() {
+    server.send(200, "application/json",
+                String("{\"on\":") + (amOn ? "true" : "false") + ",\"error\":" + (amError ? "true" : "false") + "}");
+}
+
+static void amSet() {
+    amOn = server.arg("on") == "1";
+    amError = false; amFails = 0; amTemp = amHum = NAN; drawnScreen = 255;
+    preferences.begin(NVS_NAMESPACE, false);
+    preferences.putString("am_on", amOn ? "1" : "0");
+    preferences.end();
+    amSend();
+}
+
 static bool sensorAnswers(const SensorConfig& s) {
-    static bool bmeLost = false, bhLost = false;   // set up again after re-plugging
+    static bool bhLost = false;                    // set up again after re-plugging
     switch (s.type) {
         case SENSOR_TYPE_MCP3:
             return i2cAnswers(MCP3_I2C_ADDR);
         case SENSOR_TYPE_BME280_T:
         case SENSOR_TYPE_BME280_H:
         case SENSOR_TYPE_BME280_P:
-            if (!bme280Present) return false;
-            if (!i2cAnswers(0x76) && !i2cAnswers(0x77)) { bmeLost = true; return false; }
-            if (bmeLost) bmeLost = !(bme280.begin(0x76) || bme280.begin(0x77));
-            return !bmeLost;
+            return bmeReady(bme280, bme280Present, bmeAddr);
+        case SENSOR_TYPE_BME2_T:
+        case SENSOR_TYPE_BME2_H:
+            return bmeReady(bme280b, bme280bPresent, bmeAddr ^ 1);
+        case SENSOR_TYPE_AM_T:
+        case SENSOR_TYPE_AM_H:
+            return amOn && !isnan(amTemp);
         case SENSOR_TYPE_BH1750:
             if (!bh1750Present) return false;
             if (!i2cAnswers(0x23)) { bhLost = true; return false; }
@@ -3882,6 +4097,14 @@ float readSensorRaw(int idx) {
         case SENSOR_TYPE_BME280_P:
             if (!bme280Present) return NAN;
             return bme280.readPressure() / 100.0f;   // Pa -> hPa
+        case SENSOR_TYPE_BME2_T:
+            return bme280b.readTemperature();
+        case SENSOR_TYPE_BME2_H:
+            return bme280b.readHumidity();
+        case SENSOR_TYPE_AM_T:
+            return amTemp;
+        case SENSOR_TYPE_AM_H:
+            return amHum;
 
         case SENSOR_TYPE_BH1750:
             if (!bh1750Present) return NAN;
@@ -4195,6 +4418,7 @@ void setup() {
     loadConfiguration();
     loadExtConfig();
     loadHiddenMask();
+    loadBtnHidden();
     initRelayExpander();   // ← moved: now gpioConfig.activeLow, global_active_mode, and relayConfigs.manualOverride are all loaded
     for (int i = 0; i < gpioConfig.count; i++) {
         int pin = getRelayPin(i);
@@ -4274,6 +4498,86 @@ void setup() {
 // =============================================================================
 //  LOOP
 // =============================================================================
+// =============================================================================
+//  Parts plugged in (or back) while running: look every 3 s, only for parts in use
+// =============================================================================
+static bool relayUsed(int r) { return r < gpioConfig.count && r < 16 && !isRelayHidden(r); }
+
+// MCP1 came (back): put the relays straight to what they should be right now
+static void restoreRelayExpander() {
+    uint8_t a = 0, b = 0;
+    for (int i = 0; i < gpioConfig.count; i++) {
+        int pin = getRelayPin(i);
+        if (pin < MCP1_PIN_BASE) continue;
+        uint8_t idx = pin - MCP1_PIN_BASE;
+        bool logic = isActiveLow(i) ? !lastRelayOutputs[i] : lastRelayOutputs[i];
+        if (!logic) continue;
+        if (idx < 8) a |= 1 << idx; else b |= 1 << (idx - 8);
+    }
+    mcp1WriteReg(MCP_REG_GPIOA, a);          // first the levels ...
+    mcp1WriteReg(MCP_REG_GPIOB, b);
+    mcp1WriteReg(MCP_REG_IODIRA, 0x00);      // ... then switch the pins to outputs
+    mcp1WriteReg(MCP_REG_IODIRB, 0x00);
+    mcp1Present = true;
+    Serial.println("MCP1 found - relays restored");
+}
+
+static void partsTick() {
+    static unsigned long last = 0;
+    if (millis() - last < 3000) return;
+    last = millis();
+
+    // what is in use?
+    bool relays = false, buttons = false, inputs = false, light = false, analog[3] = {false, false, false};
+    for (int r = 0; r < 16; r++)
+        if (relayUsed(r) && getRelayPin(r) >= MCP1_PIN_BASE) relays = true;
+    for (int b = 0; b < 16; b++) {
+        if (!isBtnHidden(b)) buttons = true;
+        if (relayUsed(btnCfg[b].r) && btnCfg[b].ss < 16) inputs = true;   // end switch, also of a hidden button
+    }
+    for (int i = 0; i < MAX_SENSORS; i++) {
+        if (sensors[i].hidden) continue;
+        if (sensors[i].type == SENSOR_TYPE_MCP3 && sensors[i].pin < 16) inputs = true;
+        if (sensors[i].type == SENSOR_TYPE_BH1750) light = true;
+        if (sensors[i].type == SENSOR_TYPE_ADS1115 && sensors[i].pin < 12) analog[sensors[i].pin / 4] = true;
+    }
+
+    mcpUsed = (relays ? 1 : 0) | (buttons ? 2 : 0) | (inputs ? 4 : 0);
+    mcpMissing = (relays  && !i2cAnswers(MCP1_I2C_ADDR) ? 1 : 0)
+               | (buttons && !i2cAnswers(MCP2_I2C_ADDR) ? 2 : 0)
+               | (inputs  && !i2cAnswers(MCP3_I2C_ADDR) ? 4 : 0);
+
+    // a chip that lost power answers again, but its pins are back to the start setting
+    if (relays) {
+        if (!i2cAnswers(MCP1_I2C_ADDR)) mcp1Present = false;
+        else if (!mcp1Present || mcp1ReadReg(MCP_REG_IODIRA) != 0x00 || mcp1ReadReg(MCP_REG_IODIRB) != 0x00) {
+            restoreRelayExpander();
+            drawnScreen = 255;
+        }
+    }
+    if (buttons && i2cAnswers(MCP2_I2C_ADDR) && (!mcp2Present || mcp2ReadReg(MCP_REG_GPPUA) != 0xFF)) {
+        initButtons();
+        drawnScreen = 255;
+    }
+    if (inputs) {
+        if (!i2cAnswers(MCP3_I2C_ADDR)) mcp3Present = false;
+        else if (!mcp3Present || mcp3ReadReg(MCP_REG_GPPUA) != 0xFF) {
+            initSensorExpander();
+            drawnScreen = 255;
+        }
+    }
+    if (light && !bh1750Present && i2cAnswers(0x23)) {
+        bh1750Present = bh1750.begin(BH1750::CONTINUOUS_HIGH_RES_MODE, 0x23);
+        drawnScreen = 255;
+    }
+    for (int d = 0; d < 3; d++)
+        if (analog[d] && !ads1115Present[d] && i2cAnswers(0x48 + d) && ads1115_dev[d].begin(0x48 + d)) {
+            ads1115_dev[d].setGain(GAIN_ONE);
+            ads1115Present[d] = true;
+            drawnScreen = 255;
+        }
+}
+
 void loop() {
     server.handleClient();
     dnsServer.processNextRequest();
@@ -4423,6 +4727,8 @@ void loop() {
     pulseTick();
     pwmTick();
     histTick();
+    amTick();
+    partsTick();
     touchTick();
     server.handleClient();
     displayTick();
@@ -4689,7 +4995,7 @@ void handleSaveWebPassword() {
 //  File: "R16BAK1\n", u16 settings version, entries, type 0, u32 checksum
 //  Entry: u8 type (1 = NVS data, 2 = NVS text, 3 = file), u8 name length, name, u32 length, data
 static const char* const BK_BLOBS[] = { "sysConfig", "gpioConfig", "sensors", "btnNames", "relayCounters", "extConfig" };
-static const char* const BK_TEXTS[] = { "web_pass", "web_user", "mdns_host" };
+static const char* const BK_TEXTS[] = { "web_pass", "web_user", "mdns_host", "am_on", "btn_hid" };
 static const char* const BK_FILES[] = { "/relays.bin", "/conditions.bin", "/dur.bin", "/adj.bin", "/chg.bin",
                                         "/pwm.bin", "/disp.bin", "/btn.bin", "/btn2.bin", "/graphs.json" };
 #define BK_TMP  "/restore.tmp"
@@ -5433,7 +5739,7 @@ void handleGetHistory() {
         if (!isRelayHidden(i)) item(64 + i, relayConfigs[i].name, "r", "");
     for (int i = 0; i < 16; i++) {
         int r = btnCfg[i].r;
-        if (r < gpioConfig.count && !isRelayHidden(r)) item(80 + i, buttonNameStore.names[i], "b", "");
+        if (r < gpioConfig.count && !isRelayHidden(r) && !isBtnHidden(i)) item(80 + i, buttonNameStore.names[i], "b", "");
     }
     if (pwmCfg.on) {
         item(96, "", "p", "%");
@@ -5599,12 +5905,15 @@ void setupWebServer() {
 
     #define AUTH_WRAP(fn) [](){ if (!ensureAuth()) return; fn(); }
     server.on("/api/sensors", HTTP_GET, AUTH_WRAP(handleGetSensors));
+    server.on("/api/am2320", HTTP_GET, AUTH_WRAP(amSend));
+    server.on("/api/am2320", HTTP_POST, AUTH_WRAP(amSet));
     server.on("/api/sensor/hide", HTTP_POST, AUTH_WRAP(handleSensorHide));
     server.on("/api/sensor/name", HTTP_POST, AUTH_WRAP(handleSensorName));
     server.on("/api/sensor/calibrate", HTTP_POST, AUTH_WRAP(handleSensorCalibrate));
     server.on("/api/buttons", HTTP_GET, AUTH_WRAP(handleGetButtons));
     server.on("/api/button/name", HTTP_POST, AUTH_WRAP(handleButtonName));
     server.on("/button", HTTP_GET, AUTH_WRAP(handleButtonPage));
+    server.on("/api/button/hide", HTTP_POST, AUTH_WRAP(handleButtonHide));
     server.on("/api/btncfg", HTTP_GET, AUTH_WRAP(handleGetBtnCfg));
     server.on("/api/btncfg", HTTP_POST, AUTH_WRAP(handleSetBtnCfg));
     server.on("/api/conditions", HTTP_GET, AUTH_WRAP(handleGetConditions));
@@ -6554,7 +6863,7 @@ void handleGetSystem() {
     server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     server.sendHeader("Pragma", "no-cache");
     server.sendHeader("Expires", "0");
-    DynamicJsonDocument doc(3072);
+    DynamicJsonDocument doc(3584);
     doc["ip"] = WiFi.localIP().toString();
     doc["ap_ip"] = WiFi.softAPIP().toString();
     doc["uptime"] = (uint64_t)(esp_timer_get_time() / 1000000ULL);
@@ -6628,6 +6937,14 @@ void handleGetSystem() {
     doc["driftComp"] = driftCompensation;
     doc["globalActiveMode"] = extConfig.global_active_mode;
     doc["rtcPresent"] = rtcPresent;
+    // 0 = not used, 1 = present, 2 = not detected
+    const uint8_t mcpAddr[3] = {MCP1_I2C_ADDR, MCP2_I2C_ADDR, MCP3_I2C_ADDR};
+    const char* mcpKey[3] = {"mcp1", "mcp2", "mcp3"};
+    for (int i = 0; i < 3; i++)
+        doc[mcpKey[i]] = !(mcpUsed & (1 << i)) ? 0 : i2cAnswers(mcpAddr[i]) ? 1 : 2;
+    int active = 0;
+    for (int i = 0; i < gpioConfig.count; i++) if (!isRelayHidden(i)) active++;
+    doc["relayActive"] = active;
     doc["staEnabled"] = extConfig.sta_enabled ? true : false;
     doc["authEnabled"] = webPass[0] != '\0';
     doc["webUser"] = (const char*)webUser;
@@ -6667,13 +6984,13 @@ void handleFactoryReset() {
     for (const char* f : files) if (LittleFS.exists(f)) LittleFS.remove(f);
     esp_wifi_restore();   // erases the WiFi data stored by the ESP32 itself
 
-    // only relay 1 visible, language English
+    // no relay activated, language English
     memset(&extConfig, 0, sizeof(ExtConfig));
     extConfig.magic          = EXT_CFG_MAGIC;
     extConfig.ap_channel     = 6;
     extConfig.ntp_sync_hours = 1;
     extConfig.sta_enabled    = 1;
-    relayHiddenMask = 0xFFFE;
+    relayHiddenMask = 0xFFFF;
     currentLang = LANG_EN;
     saveExtConfig();
 
@@ -6840,6 +7157,14 @@ void handleGetSensors() {
             typeStr = "BME280"; pinLabel = "H";
         } else if (sensors[i].type == SENSOR_TYPE_BME280_P) {
             typeStr = "BME280"; pinLabel = "P";
+        } else if (sensors[i].type == SENSOR_TYPE_BME2_T) {
+            typeStr = "BME280"; pinLabel = "T2";
+        } else if (sensors[i].type == SENSOR_TYPE_BME2_H) {
+            typeStr = "BME280"; pinLabel = "H2";
+        } else if (sensors[i].type == SENSOR_TYPE_AM_T) {
+            typeStr = "AM2320"; pinLabel = "T";
+        } else if (sensors[i].type == SENSOR_TYPE_AM_H) {
+            typeStr = "AM2320"; pinLabel = "H";
         } else if (sensors[i].type == SENSOR_TYPE_BH1750) {
             typeStr = "BH1750"; pinLabel = "lux";
         } else if (sensors[i].type == SENSOR_TYPE_ADS1115) {
@@ -7007,13 +7332,14 @@ void handleSensorCalibrate() {
 // =============================================================================
 
 void handleGetButtons() {
-    DynamicJsonDocument doc(2048);
+    DynamicJsonDocument doc(3072);
     JsonArray arr = doc.to<JsonArray>();
     for (int i = 0; i < 16; i++) {
         JsonObject b = arr.createNestedObject();
         b["id"] = i;
         b["name"] = String(buttonNameStore.names[i]);
         b["pin"] = (i < 8) ? (String("A") + String(i)) : (String("B") + String(i - 8));
+        b["hidden"] = isBtnHidden(i);
     }
     String resp;
     serializeJson(doc, resp);

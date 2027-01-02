@@ -2111,6 +2111,7 @@ const char gpio_html[] PROGMEM = R"raw(<!DOCTYPE html>
 
 <hr>
 <h3 style="margin-bottom:10px" data-i18n="gpio_btns">Active Buttons (MCP2 @ 0x20)</h3>
+<label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;font-weight:600;color:#607D8B;cursor:pointer"><input type="checkbox" id="showHiddenButtons" onchange="if(gpioData)renderButtonInfo(gpioData)" style="width:auto"> <span data-i18n="gpio_show_hidb">Show hidden buttons</span></label>
 <div id="btnInfo"></div>
 
 </div>
@@ -2183,22 +2184,36 @@ function renderGPIOPins(d) {
 }
 
 function renderButtonInfo(d) {
-    const showHidden = !!(document.getElementById('showHiddenRelays') && document.getElementById('showHiddenRelays').checked);
+    const box = document.getElementById('showHiddenButtons');
+    const showHidden = !!(box && box.checked);
     fetch('/api/btncfg').then(r=>r.json()).then(cfg=>{
         let html = '';
+        const bs = 'padding:5px 10px;font-size:11px';
         for(let i = 0; i < 16; i++) {
-            const r = cfg[i].r, hid = !!(d.hidden && d.hidden[r]);
+            const r = cfg[i].r, hid = !!cfg[i].h, rhid = !!(d.hidden && d.hidden[r]);
             if(hid && !showHidden) continue;
+            const dim = hid ? 'opacity:0.4;' : '';
             const name = escapeHtml((d.names && d.names[r]) ? d.names[r] : tr('relay_n', r+1));
-            html += `<div style="display:flex;align-items:center;gap:10px;padding:8px;border:1px solid #E3E8EF;border-radius:7px;margin-bottom:6px;background:#FAFAFA">
-                <span style="font-weight:700;min-width:60px">${escapeHtml(tr('btn_n', i+1))}</span>
-                <span style="flex:1">MCP2 <strong>${i<8?'A':'B'}${i&7}</strong></span>
-                <span style="flex:1;font-size:12px">\u2192 ${name}${hid?' '+escapeHtml(tr('gpio_hidden')):''}</span>
-                <span><a href="/button?b=${i}">Settings</a></span>
+            html += `<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid #E3E8EF;border-radius:7px;margin-bottom:6px;background:#FAFAFA">
+                <span style="font-weight:700;min-width:75px;${dim}">${escapeHtml(tr('btn_n', i+1))}</span>
+                <span style="flex:1;${dim}">MCP2 <strong>${i<8?'A':'B'}${i&7}</strong></span>
+                <span style="flex:1.6;min-width:0;font-size:12px;overflow-wrap:anywhere;${dim}">\u2192 ${name}${rhid?' '+escapeHtml(tr('gpio_hidden')):''}</span>
+                <div style="display:flex;gap:10px;margin-left:auto">
+                    <button class="btn baut" onclick="location.href='/button?b=${i}'" style="${bs}">${escapeHtml(tr('settings'))}</button>
+                    <button class="btn ${hid?'bon-b':'boff-b'}" onclick="toggleBtnHide(${i},${hid?0:1})" style="${bs}"><span style="display:grid"><span style="grid-area:1/1">${escapeHtml(tr(hid?'show':'hide'))}</span><span style="grid-area:1/1;visibility:hidden">${escapeHtml(tr(hid?'hide':'show'))}</span></span></button>
+                </div>
             </div>`;
         }
         document.getElementById('btnInfo').innerHTML = html;
     }).catch(()=>toast(tr('t_load_err'),false));
+}
+
+function toggleBtnHide(i, h) {
+    fetch('/api/button/hide', {method:'POST', body:new URLSearchParams({b:i, h:h})}).then(r=>{
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        toast(tr(h ? 'gpio_b_hid' : 'gpio_b_shn'));
+        renderButtonInfo(gpioData);
+    }).catch(()=>toast(tr('error'), false));
 }
 
 function loadGPIO() {
@@ -3013,6 +3028,9 @@ const char system_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <div class="ibox"><div class="l" data-i18n="sys_gmt">GMT Offset</div><div class="v" id="sgmt" style="font-size:13px">&hellip;</div></div>
 <div class="ibox"><div class="l" data-i18n="sys_drift">Drift Comp</div><div class="v" id="sdrift" style="font-size:13px">&hellip;</div></div>
 <div class="ibox"><div class="l" data-i18n="sys_gpio">GPIO Mode</div><div class="v" id="sactmode" style="font-size:12px">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_mcp1">MCP1 Relays (0x21)</div><div class="v" id="smcp1">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_mcp2">MCP2 Buttons (0x20)</div><div class="v" id="smcp2">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_mcp3">MCP3 H/L Sensors (0x22)</div><div class="v" id="smcp3">&hellip;</div></div>
 <div class="ibox"><div class="l" data-i18n="sys_rtc">DS3231 RTC</div><div class="v" id="srtc">&hellip;</div></div>
 <div class="ibox"><div class="l" data-i18n="sys_rtcs">DS3231 Last Sync</div><div class="v" id="srtcsync">&hellip;</div></div>
 <div class="ibox"><div class="l" data-i18n="sys_rtct">DS3231 Temp</div><div class="v" id="srtctemp">&hellip;</div></div>
@@ -3304,7 +3322,7 @@ function loadSys(){
 
     const srcEl = document.getElementById('src');
     if(srcEl){
-      const rc = (typeof d.relayCount === 'number' && isFinite(d.relayCount)) ? d.relayCount : 0;
+      const rc = (typeof d.relayActive === 'number') ? d.relayActive : 0;
       const mr = (typeof d.maxRelays === 'number' && isFinite(d.maxRelays)) ? d.maxRelays : 16;
       srcEl.textContent = rc + ' / ' + mr;
     }
@@ -3325,6 +3343,13 @@ function loadSys(){
       else if(d.globalActiveMode === 2) modeText = '\u{1F30D} ' + tr('sys_g_hi');
       sactEl.textContent = modeText;
     }
+
+    ['1','2','3'].forEach(n => {
+      const el = document.getElementById('smcp' + n); if(!el) return;
+      const s = d['mcp' + n];
+      el.textContent = s === 1 ? ('\u2705 ' + tr('sys_pres')) : s === 2 ? ('\u274C ' + tr('sys_not_det')) : tr('sys_not_used');
+      el.style.color = s === 1 ? '#2E7D32' : s === 2 ? '#C62828' : '#90A4AE';
+    });
 
     const srtcEl = document.getElementById('srtc');
     if(srtcEl){
@@ -3534,6 +3559,8 @@ const char sensor_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <p class="ptitle" data-i18n="sens_title">Sensors</p>
 <div class="card fcrd" style="max-width:900px">
 <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;font-weight:600;color:#607D8B;cursor:pointer"><input type="checkbox" id="showHiddenSensors" onchange="render()" style="width:auto"> <span data-i18n="sens_show_hid">Show hidden sensors</span></label>
+<label style="display:flex;align-items:center;gap:8px;margin-bottom:4px;font-size:13px;font-weight:600;color:#607D8B;cursor:pointer"><input type="checkbox" id="amOn" autocomplete="off" onchange="setAm(this.checked)" style="width:auto"> <span data-i18n="am_use">AM2320 on pin 43</span></label>
+<small style="display:block;margin-bottom:10px;color:#90A4AE;font-size:11px" data-i18n="am_hint">Single-wire mode: SDA to pin 43, SCL to GND, 4.7–10 kΩ from SDA to 3V.</small>
 <div id="sensorList"></div>
 </div>
 <div class="card" style="max-width:900px">
@@ -4157,7 +4184,7 @@ function loadButtonTable() {
     if(!tbody) return;
     tbody.innerHTML = '';
     d.forEach((b, i) => {
-      if(Array.isArray(rels) && rels[i] && rels[i].hidden) return;
+      if(b.hidden) return;
       const tr = document.createElement('tr');
       const td1 = document.createElement('td');
       td1.style.cssText = 'padding:8px 4px;border-bottom:1px solid #ECEFF1;color:#607D8B;font-size:12px';

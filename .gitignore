@@ -9,3 +9,5 @@ secrets.local.h
 Thumbs.db
 *.bak/
 apply_*.py
+FirstInstall.bin
+make_firmware.py
