@@ -9,6 +9,7 @@
 */
 
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <WiFiUdp.h>
 #include <WebServer.h>
 #include <DNSServer.h>
@@ -20,14 +21,20 @@
 #include <TFT_eSPI.h>
 #include <FS.h>
 #include <LittleFS.h>
+#include <Update.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <Adafruit_BME280.h>
 #include <Adafruit_ADS1X15.h>
 #include <BH1750.h>
 #include <Adafruit_MAX31865.h>
 #include <Adafruit_MCP3008.h>
+#include <U8g2_for_TFT_eSPI.h>
 #include "web_pages.h"
+#include "language.h"
 #include "board_images.h"
 #include "duration.h"
+#include "help.h"
 
 // =============================================================================
 //  Preferences (NVS)
@@ -36,6 +43,7 @@ Preferences preferences;
 #define NVS_NAMESPACE "relay16"
 #define EEPROM_MAGIC   0x1234
 #define EEPROM_VERSION 14
+#define FW_VERSION     "1.1.0"   // raise this for every GitHub release
 #define EXT_CFG_MAGIC  0xEC
 #define RELAY_CONFIG_MAGIC 0x1CE5
 
@@ -88,15 +96,6 @@ static const unsigned long DST_CACHE_INVALIDATE_INTERVAL = 5000UL;
 static const unsigned long MEMORY_CLEANUP_INTERVAL = 30000UL;
 
 // =============================================================================
-//  Boot Button Factory Reset
-// =============================================================================
-#define BOOT_BUTTON_PIN      0
-#define FACTORY_RESET_HOLD   5000
-static unsigned long bootButtonPressStart = 0;
-static bool bootButtonPressed = false;
-static bool factoryResetTriggered = false;
-
-// =============================================================================
 //  mDNS Settings
 // =============================================================================
 #define MDNS_HOSTNAME_DEFAULT "esp32s3"
@@ -129,9 +128,9 @@ RTC_DS3231 rtc;
 bool rtcPresent = false;
 
 // =============================================================================
-//  MCP23017 Button Expander (direct Wire, no library)
+//  MCP2 Button Expander (direct Wire, no library)
 // =============================================================================
-#define MCP_I2C_ADDR   0x20
+#define MCP2_I2C_ADDR   0x20
 #define MCP_REG_IODIRA 0x00
 #define MCP_REG_IODIRB 0x01
 #define MCP_REG_GPPUA  0x0C
@@ -139,10 +138,10 @@ bool rtcPresent = false;
 #define MCP_REG_GPIOA  0x12
 #define MCP_REG_GPIOB  0x13
 #define NUM_BUTTONS    16
-bool mcpPresent = false;
-#define MCP2_I2C_ADDR 0x21
-#define MCP2_PIN_BASE 100
 bool mcp2Present = false;
+#define MCP1_I2C_ADDR 0x21
+#define MCP1_PIN_BASE 100
+bool mcp1Present = false;
 #define MCP3_I2C_ADDR 0x22
 bool mcp3Present = false;
 
@@ -176,7 +175,7 @@ bool mcp3Present = false;
 #define SPI_MOSI_PIN  11
 #define SPI_MISO_PIN  13
 #define MAX31865_CS   10
-#define MCP3008_CS    21
+#define MCP3008_CS    3
 
 struct SensorConfig {
     uint8_t type;
@@ -201,7 +200,42 @@ static unsigned long buttonDebounce[NUM_BUTTONS] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 // =============================================================================
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite spr = TFT_eSprite(&tft);
+U8g2_for_TFT_eSPI u8f;
 bool displayReady = false;
+
+static bool hasMultiByte3(const char* s) {
+    if (!s) return false;
+    for (; *s; s++) if (((uint8_t)*s) >= 0xE0) return true;
+    return false;
+}
+static void setU8Font(const char* txt, uint8_t sz) {
+    if (safeLang() == LANG_ZH || hasMultiByte3(txt)) {
+        u8f.setFont(sz == 0 ? u8g2_font_wqy12_t_gb2312 : u8g2_font_wqy16_t_gb2312);
+    } else {
+        if (sz == 0)      u8f.setFont(u8g2_font_helvR10_te);
+        else if (sz == 1) u8f.setFont(u8g2_font_helvB14_te);
+        else              u8f.setFont(u8g2_font_helvB24_te);
+    }
+}
+static int16_t u8fWidth(const char* txt, uint8_t sz) {
+    setU8Font(txt, sz);
+    return u8f.getUTF8Width(txt ? txt : "");
+}
+static void drawUTF8(const char* txt, int16_t x, int16_t y, uint8_t datum, uint8_t sz, uint16_t fg) {
+    if (!txt) txt = "";
+    setU8Font(txt, sz);
+    u8f.setFontMode(1);
+    u8f.setForegroundColor(fg);
+    int16_t w = u8f.getUTF8Width(txt);
+    int8_t ta = u8f.getFontAscent(), td = u8f.getFontDescent();
+    int16_t dx = x, dy = y;
+    if (datum == TC_DATUM || datum == MC_DATUM || datum == BC_DATUM) dx -= w / 2;
+    else if (datum == TR_DATUM || datum == MR_DATUM || datum == BR_DATUM) dx -= w;
+    if (datum == TL_DATUM || datum == TC_DATUM || datum == TR_DATUM) dy += ta;
+    else if (datum == ML_DATUM || datum == MC_DATUM || datum == MR_DATUM) dy += (ta + td) / 2;
+    else dy += td;
+    u8f.drawUTF8(dx, dy, txt);
+}
 static uint8_t rotationStep = 0;
 static unsigned long rotationStepStart = 0;
 static unsigned long manualEventTime = 0;
@@ -256,7 +290,8 @@ const byte       DNS_PORT = 53;
 
 // Web UI password (empty = protection off). Username is always "admin".
 static char webPass[17] = {0};
-#define WEB_AUTH_USER "admin"
+#define WEB_AUTH_USER "admin"   // name after a factory reset
+static char webUser[17] = WEB_AUTH_USER;
 
 // =============================================================================
 //  Relay Config
@@ -419,6 +454,7 @@ ButtonNameStore buttonNameStore;
 #define COND_OP_GT              6
 #define COND_OP_GE              7
 #define COND_OP_BETWEEN         8
+#define COND_OP_OK              9
 #define COND_SRC_RELAY          0
 #define COND_SRC_BTN_OVR        16
 #define COND_SRC_SENSOR         32
@@ -602,11 +638,13 @@ void setupWebServer();
 void loadWebPassword();
 void saveWebPassword(const char* pass);
 bool ensureAuth();
+void histTick();
+void histWipe();
 void handleSaveWebPassword();
-void mcp2WriteReg(uint8_t reg, uint8_t val);
-uint8_t mcp2ReadReg(uint8_t reg);
-void mcp2SetRelay(uint8_t idx, bool level);
-bool mcp2GetRelay(uint8_t idx);
+void mcp1WriteReg(uint8_t reg, uint8_t val);
+uint8_t mcp1ReadReg(uint8_t reg);
+void mcp1SetRelay(uint8_t idx, bool level);
+bool mcp1GetRelay(uint8_t idx);
 void initRelayExpander();
 void initSensorExpander();
 uint16_t mcp3ReadAll();
@@ -889,8 +927,8 @@ inline void setRelayOutput(uint8_t index, bool state) {
     if (pin < 0) return;
     bool wasOn = lastRelayOutputs[index];
     bool logic = isActiveLow(index) ? !state : state;
-    if (pin >= MCP2_PIN_BASE) {
-        mcp2SetRelay((uint8_t)(pin - MCP2_PIN_BASE), logic);
+    if (pin >= MCP1_PIN_BASE) {
+        mcp1SetRelay((uint8_t)(pin - MCP1_PIN_BASE), logic);
     } else {
         digitalWrite(pin, logic);
     }
@@ -898,7 +936,7 @@ inline void setRelayOutput(uint8_t index, bool state) {
         relayCounters.cycles[index]++;
         relayCounters.lastOnEpoch[index] = getCurrentEpoch();
         static unsigned long lastCounterSave = 0;
-        if (timeHasElapsed(millis(), lastCounterSave, 5000)) {
+        if (timeHasElapsed(millis(), lastCounterSave, 600000UL)) {
             lastCounterSave = millis();
             saveRelayCounters();
         }
@@ -1395,8 +1433,8 @@ void SelfHealingSystem::verifyRelayStates(bool force) {
         }
         bool expectedLowState = isActiveLow(i) ? !expectedState : expectedState;
         bool actualState;
-        if (pin >= MCP2_PIN_BASE) {
-            actualState = mcp2GetRelay((uint8_t)(pin - MCP2_PIN_BASE));
+        if (pin >= MCP1_PIN_BASE) {
+            actualState = mcp1GetRelay((uint8_t)(pin - MCP1_PIN_BASE));
         } else {
             actualState = digitalRead(pin);
         }
@@ -1483,40 +1521,6 @@ void checkAndCleanMemory() {
 }
 
 
-
-// =============================================================================
-//  BOOT BUTTON FACTORY RESET
-// =============================================================================
-void checkBootButton() {
-    static bool lastStableState = false;
-    static unsigned long lastDebounceTime = 0;
-    bool rawState = !digitalRead(BOOT_BUTTON_PIN);
-    unsigned long now = millis();
-    if (rawState != lastStableState && timeHasElapsed(now, lastDebounceTime, 50)) {
-        lastDebounceTime = now;
-        lastStableState = rawState;
-        if (rawState && !bootButtonPressed) {
-            bootButtonPressed = true;
-            bootButtonPressStart = now;
-        } else if (!rawState && bootButtonPressed) {
-            bootButtonPressed = false;
-        }
-    }
-    if (bootButtonPressed && !factoryResetTriggered &&
-        timeHasElapsed(now, bootButtonPressStart, FACTORY_RESET_HOLD)) {
-        factoryResetTriggered = true;
-        preferences.begin(NVS_NAMESPACE, false);
-        preferences.clear();
-        preferences.end();
-        LittleFS.begin(true);
-        if (LittleFS.exists("/conditions.bin")) {
-            LittleFS.remove("/conditions.bin");
-        }
-        LittleFS.end();
-        delay(100);
-        ESP.restart();
-    }
-}
 
 // =============================================================================
 //  GPIO CONFIGURATION FUNCTIONS
@@ -1837,22 +1841,18 @@ void handleBrowserTimeSync() {
     uint64_t localEpoch = getLocalEpoch(browserUtcEpoch);
     struct tm* ti = gmtime64(&localEpoch);
     char timeStr[12];
-    char dateStr[12];
-    char weekdayStr[10] = "";
-    static const char* WD[] = {"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
-    static const char* MON[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+    char dateStr[16];
+    char weekdayStr[20] = "";
     if (ti) {
         snprintf(timeStr, sizeof(timeStr), "%02d:%02d:%02d",
                  ti->tm_hour, ti->tm_min, ti->tm_sec);
-        snprintf(dateStr, sizeof(dateStr), "%d %s %04d",
-                 ti->tm_mday, MON[ti->tm_mon], ti->tm_year + 1900);
-        if (ti->tm_wday >= 0 && ti->tm_wday <= 6) {
-            strncpy(weekdayStr, WD[ti->tm_wday], 9);
-            weekdayStr[9] = '\0';
-        }
+        snprintf(dateStr, sizeof(dateStr), "%02d.%02d.%04d",
+                 ti->tm_mday, ti->tm_mon + 1, ti->tm_year + 1900);
+        strncpy(weekdayStr, trWday(ti->tm_wday), sizeof(weekdayStr) - 1);
+        weekdayStr[sizeof(weekdayStr) - 1] = '\0';
     } else {
         strcpy(timeStr, "--:--:--");
-        strcpy(dateStr, "--/--/----");
+        strcpy(dateStr, "--.--.----");
     }
     String resp;
     DynamicJsonDocument respDoc(512);
@@ -1985,12 +1985,7 @@ void updateScheduleCache() {
         scheduleConditionMet[i] = hasActive && condPass;
         if (!hasActive) timerStartTime[i] = 0;
 
-        // A timer started or stopped: end Button ON/OFF mode of an Auto relay
-        if (slotMask != activeSlotMask[i]) {
-            activeSlotMask[i] = slotMask;
-            buttonOverrideOn[i] = false;
-            buttonForceOff[i]   = false;
-        }
+        activeSlotMask[i] = slotMask;
 
         // Event triggers
         if (!wasActive && hasActive) {
@@ -2121,10 +2116,10 @@ void printPinStatus() {
         int pin = getRelayPin(i);
         int state;
         char pinStr[20];
-        if (pin >= MCP2_PIN_BASE) {
-            int idx = pin - MCP2_PIN_BASE;
-            state = mcp2GetRelay((uint8_t)idx) ? 1 : 0;
-            snprintf(pinStr, sizeof(pinStr), "MCP2 %c%d", (idx < 8) ? 'A' : 'B', idx & 7);
+        if (pin >= MCP1_PIN_BASE) {
+            int idx = pin - MCP1_PIN_BASE;
+            state = mcp1GetRelay((uint8_t)idx) ? 1 : 0;
+            snprintf(pinStr, sizeof(pinStr), "MCP1 %c%d", (idx < 8) ? 'A' : 'B', idx & 7);
         } else {
             state = digitalRead(pin);
             snprintf(pinStr, sizeof(pinStr), "GPIO %d", pin);
@@ -2148,25 +2143,7 @@ void printPinStatus() {
 }
 
 // =============================================================================
-//  MCP23017 BUTTONS (direct Wire)
-// =============================================================================
-void mcpWriteReg(uint8_t reg, uint8_t val) {
-    Wire.beginTransmission(MCP_I2C_ADDR);
-    Wire.write(reg);
-    Wire.write(val);
-    Wire.endTransmission();
-}
-
-uint8_t mcpReadReg(uint8_t reg) {
-    Wire.beginTransmission(MCP_I2C_ADDR);
-    Wire.write(reg);
-    if (Wire.endTransmission() != 0) return 0xFF;
-    if (Wire.requestFrom((uint8_t)MCP_I2C_ADDR, (uint8_t)1) != 1) return 0xFF;
-    return Wire.read();
-}
-
-// =============================================================================
-//  MCP2 RELAY EXPANDER (0x21)
+//  MCP2 BUTTONS (direct Wire)
 // =============================================================================
 void mcp2WriteReg(uint8_t reg, uint8_t val) {
     Wire.beginTransmission(MCP2_I2C_ADDR);
@@ -2183,20 +2160,38 @@ uint8_t mcp2ReadReg(uint8_t reg) {
     return Wire.read();
 }
 
-void mcp2SetRelay(uint8_t idx, bool level) {
-    if (!mcp2Present || idx >= 16) return;
-    uint8_t reg = (idx < 8) ? MCP_REG_GPIOA : MCP_REG_GPIOB;
-    uint8_t bit = idx & 7;
-    uint8_t cur = mcp2ReadReg(reg);
-    if (level) cur |= (1 << bit); else cur &= ~(1 << bit);
-    mcp2WriteReg(reg, cur);
+// =============================================================================
+//  MCP1 RELAY EXPANDER (0x21)
+// =============================================================================
+void mcp1WriteReg(uint8_t reg, uint8_t val) {
+    Wire.beginTransmission(MCP1_I2C_ADDR);
+    Wire.write(reg);
+    Wire.write(val);
+    Wire.endTransmission();
 }
 
-bool mcp2GetRelay(uint8_t idx) {
-    if (!mcp2Present || idx >= 16) return false;
+uint8_t mcp1ReadReg(uint8_t reg) {
+    Wire.beginTransmission(MCP1_I2C_ADDR);
+    Wire.write(reg);
+    if (Wire.endTransmission() != 0) return 0xFF;
+    if (Wire.requestFrom((uint8_t)MCP1_I2C_ADDR, (uint8_t)1) != 1) return 0xFF;
+    return Wire.read();
+}
+
+void mcp1SetRelay(uint8_t idx, bool level) {
+    if (!mcp1Present || idx >= 16) return;
     uint8_t reg = (idx < 8) ? MCP_REG_GPIOA : MCP_REG_GPIOB;
     uint8_t bit = idx & 7;
-    uint8_t val = mcp2ReadReg(reg);
+    uint8_t cur = mcp1ReadReg(reg);
+    if (level) cur |= (1 << bit); else cur &= ~(1 << bit);
+    mcp1WriteReg(reg, cur);
+}
+
+bool mcp1GetRelay(uint8_t idx) {
+    if (!mcp1Present || idx >= 16) return false;
+    uint8_t reg = (idx < 8) ? MCP_REG_GPIOA : MCP_REG_GPIOB;
+    uint8_t bit = idx & 7;
+    uint8_t val = mcp1ReadReg(reg);
     return (val & (1 << bit)) != 0;
 }
 
@@ -2241,13 +2236,13 @@ void initSensorExpander() {
 }
 
 void initRelayExpander() {
-    Wire.beginTransmission(MCP2_I2C_ADDR);
+    Wire.beginTransmission(MCP1_I2C_ADDR);
     if (Wire.endTransmission() != 0) {
-        mcp2Present = false;
-        Serial.println("MCP2 (relays) not found on I2C at 0x21");
+        mcp1Present = false;
+        Serial.println("MCP1 (relays) not found on I2C at 0x21");
         return;
     }
-    mcp2Present = true;
+    mcp1Present = true;
 
     // Compute the FINAL desired state per relay from loaded config:
     //   - manualOverride=true  → manualState (saved from before reboot)
@@ -2256,8 +2251,8 @@ void initRelayExpander() {
     uint8_t portA = 0, portB = 0;
     for (int i = 0; i < gpioConfig.count; i++) {
         int pin = getRelayPin(i);
-        if (pin < MCP2_PIN_BASE) continue;   // real GPIO handled by relay init loop
-        uint8_t idx = pin - MCP2_PIN_BASE;
+        if (pin < MCP1_PIN_BASE) continue;   // real GPIO handled by relay init loop
+        uint8_t idx = pin - MCP1_PIN_BASE;
         bool state = relayConfigs[i].manualOverride ? relayConfigs[i].manualState : false;
         bool logic = isActiveLow(i) ? !state : state;   // HIGH for active-low OFF, LOW for active-high OFF
         if (idx < 8) { if (logic) portA |= (1 << idx); }
@@ -2265,28 +2260,28 @@ void initRelayExpander() {
     }
 
     // Write target state BEFORE enabling outputs (pins are still inputs during this write)
-    mcp2WriteReg(MCP_REG_GPIOA, portA);
-    mcp2WriteReg(MCP_REG_GPIOB, portB);
+    mcp1WriteReg(MCP_REG_GPIOA, portA);
+    mcp1WriteReg(MCP_REG_GPIOB, portB);
     // Now make pins outputs — they drive directly to the correct state, no flicker
-    mcp2WriteReg(MCP_REG_IODIRA, 0x00);
-    mcp2WriteReg(MCP_REG_IODIRB, 0x00);
+    mcp1WriteReg(MCP_REG_IODIRA, 0x00);
+    mcp1WriteReg(MCP_REG_IODIRB, 0x00);
 
-    Serial.println("MCP2 OK - 16 relay outputs (initial state from config)");
+    Serial.println("MCP1 OK - 16 relay outputs (initial state from config)");
 }
 
 void initButtons() {
-    Wire.beginTransmission(MCP_I2C_ADDR);
+    Wire.beginTransmission(MCP2_I2C_ADDR);
     if (Wire.endTransmission() != 0) {
-        mcpPresent = false;
-        Serial.println("MCP23017 not found on I2C");
+        mcp2Present = false;
+        Serial.println("MCP2 not found on I2C");
         return;
     }
-    mcpPresent = true;
-    mcpWriteReg(MCP_REG_IODIRA, 0xFF);   // port A all inputs (buttons 9-16)
-    mcpWriteReg(MCP_REG_GPPUA,  0xFF);
-    mcpWriteReg(MCP_REG_IODIRB, 0xFF);   // port B all inputs (buttons 1-8)
-    mcpWriteReg(MCP_REG_GPPUB,  0xFF);
-    Serial.println("MCP23017 OK - 16 buttons (PA0-7 = Btns 1-8, PB0-7 = Btns 9-16)");
+    mcp2Present = true;
+    mcp2WriteReg(MCP_REG_IODIRA, 0xFF);   // port A all inputs (buttons 9-16)
+    mcp2WriteReg(MCP_REG_GPPUA,  0xFF);
+    mcp2WriteReg(MCP_REG_IODIRB, 0xFF);   // port B all inputs (buttons 1-8)
+    mcp2WriteReg(MCP_REG_GPPUB,  0xFF);
+    Serial.println("MCP2 OK - 16 buttons (PA0-7 = Btns 1-8, PB0-7 = Btns 9-16)");
 }
 
 void loadHiddenMask() {
@@ -2380,10 +2375,527 @@ void toggleRelayByButton(uint8_t index) {
                   newState ? "ON" : "OFF", modeStr);
 }
 
+// =============================================================================
+//  BUTTON ACTIONS + START SCREEN
+// =============================================================================
+// actions: 0 push on/off, 1 ON while pressed, 2 ON for x s, 3 pulsing, 4 OFF, 5 nothing
+struct BtnCfg { uint8_t r, sa, la, ss, sl; uint32_t lt, onS, pOn, pOff; };
+static BtnCfg btnCfg[16];
+static int8_t   btnOwner[16];    // button that holds relay r, -1 = free
+static uint8_t  runType[16];     // 0 none, else action + 1
+static uint32_t runStart[16], btnDownAt[16];
+static bool     runOut[16], btnDown[16], btnIgnored[16], btnLongDone[16];
+static bool     pageVisited = false;
+#define NO_LONG 0xFFFFFFFFUL    // long-press field left empty
+static uint32_t manStart[16];
+static bool     manOn[16];
+extern bool bme280Present, bh1750Present, ads1115Present[3];
+
+void loadBtnCfg() {
+    bool ok = false;
+    bool old = !LittleFS.exists("/btn2.bin");    // first start: take over /btn.bin
+    fs::File f = LittleFS.open(old ? "/btn.bin" : "/btn2.bin", "r");
+    if (f) { ok = f.size() == sizeof(btnCfg) && f.read((uint8_t*)btnCfg, sizeof(btnCfg)) == sizeof(btnCfg); f.close(); }
+    if (ok && old) for (int i = 0; i < 16; i++) btnCfg[i].onS = 0;
+    for (int i = 0; i < 16; i++) {
+        btnOwner[i] = -1;
+        if (!ok) btnCfg[i] = { (uint8_t)i, 0, 5, 255, 0, 1000, 0, 1, 1 };
+    }
+}
+
+static bool webWants(int r) {
+    return relayConfigs[r].manualOverride ? relayConfigs[r].manualState
+                                          : (scheduleActiveCache[r] && scheduleConditionMet[r]);
+}
+
+static void driveRelay(int r, bool s) {
+    setRelayOutput(r, s);
+    lastRelayOutputs[r] = s;
+    lastDebouncedStateGlobal[r] = s;
+    lastStateChangeGlobal[r] = millis();
+    triggerDisplayEvent(s ? SCREEN_BIG_ON : SCREEN_BIG_OFF, r);
+    drawnScreen = 255;
+}
+
+// off = true: stay OFF (end switch); false: back to Auto / Manual
+static void endRun(int r, bool off) {
+    runType[r] = 0;
+    buttonOverrideOn[r] = false;
+    buttonForceOff[r] = off && webWants(r);
+    driveRelay(r, off ? false : webWants(r));
+}
+
+static bool stopActive(int r) {
+    for (int b = 0; b < 16; b++) {
+        const BtnCfg& c = btnCfg[b];
+        if (c.r != r || c.ss >= 16) continue;
+        if (!mcp3Present) return true;            // end switch missing: do not run
+        if (((mcp3ReadAll() >> c.ss) & 1) == c.sl) return true;
+    }
+    return false;
+}
+
+static void startRun(int r, uint8_t act) {
+    if (act == 0) {                               // push on / push off
+        bool turnsOn = !buttonOverrideOn[r] && !buttonForceOff[r] && !lastRelayOutputs[r];
+        if (turnsOn && stopActive(r)) return;
+        toggleRelayByButton(r);
+        runType[r] = buttonOverrideOn[r] ? 1 : 0;
+        runStart[r] = millis();
+        return;
+    }
+    if (act == 4) { endRun(r, true); return; }
+    if (act > 4) return;
+    if (act >= 2 && runType[r] == act + 1) { endRun(r, false); return; }   // press again = stop
+    const BtnCfg& c = btnCfg[btnOwner[r]];
+    if (act == 2 && !c.onS) return;
+    if (act == 3 && (!c.pOn || !c.pOff)) return;
+    if (stopActive(r)) return;
+    runType[r] = act + 1;
+    runStart[r] = millis();
+    runOut[r] = true;
+    buttonOverrideOn[r] = true;
+    buttonForceOff[r] = false;
+    driveRelay(r, true);
+}
+
+void btnEdge(int b, bool pressed) {
+    const BtnCfg& c = btnCfg[b];
+    int r = c.r;
+    if (pressed) {
+        btnDown[b] = true;
+        btnDownAt[b] = millis();
+        btnLongDone[b] = false;
+        // hidden relay, or another button holds this relay: ignore this press
+        btnIgnored[b] = r >= gpioConfig.count || isRelayHidden(r) || (btnOwner[r] >= 0 && btnOwner[r] != b);
+        if (btnIgnored[b]) return;
+        updateScheduleCache();
+        btnOwner[r] = b;
+        if (c.la == 5 || c.lt == NO_LONG || c.sa == 1) { btnLongDone[b] = true; startRun(r, c.sa); }
+    } else {
+        btnDown[b] = false;
+        if (btnIgnored[b]) return;
+        if (!btnLongDone[b]) startRun(r, c.sa);   // short press
+        if (runType[r] == 2 && btnOwner[r] == b) endRun(r, false);
+    }
+}
+
+void btnTick() {
+    uint32_t now = millis();
+    for (int b = 0; b < 16; b++)
+        if (btnDown[b] && !btnIgnored[b] && !btnLongDone[b] && btnCfg[b].lt != NO_LONG && now - btnDownAt[b] >= btnCfg[b].lt) {
+            btnLongDone[b] = true;
+            startRun(btnCfg[b].r, btnCfg[b].la);
+        }
+    for (int r = 0; r < 16; r++) {
+        if (runType[r]) {
+            bool on = runType[r] == 4 ? runOut[r] : true;
+            // web page or timer took over: forget the run
+            if (buttonOverrideOn[r] != on || buttonForceOff[r] != !on || btnOwner[r] < 0) runType[r] = 0;
+            else if (stopActive(r)) endRun(r, true);
+            else {
+                const BtnCfg& c = btnCfg[btnOwner[r]];
+                if (c.onS && now - runStart[r] >= c.onS * 1000UL) endRun(r, false);
+                else if (runType[r] == 4) {
+                    bool p = (now - runStart[r]) % ((c.pOn + c.pOff) * 1000UL) < c.pOn * 1000UL;
+                    if (p != runOut[r]) {
+                        runOut[r] = p;
+                        buttonOverrideOn[r] = p;
+                        buttonForceOff[r] = !p;
+                        driveRelay(r, p);
+                    }
+                }
+            }
+        }
+        if (btnOwner[r] >= 0 && !btnDown[btnOwner[r]] && !runType[r]
+            && !buttonOverrideOn[r] && !buttonForceOff[r]) btnOwner[r] = -1;
+
+        // Manual ON obeys the end switch and the shortest ON time of the relay's buttons
+        bool man = relayConfigs[r].manualOverride && relayConfigs[r].manualState
+                   && !buttonOverrideOn[r] && !buttonForceOff[r] && !isRelayHidden(r);
+        if (!man) { manOn[r] = false; continue; }
+        if (!manOn[r]) { manOn[r] = true; manStart[r] = now; }
+        uint32_t lim = 0;
+        for (int b = 0; b < 16; b++)
+            if (btnCfg[b].r == r && btnCfg[b].onS && (!lim || btnCfg[b].onS < lim)) lim = btnCfg[b].onS;
+        if (stopActive(r) || (lim && now - manStart[r] >= lim * 1000UL)) {
+            relayConfigs[r].manualState = false;
+            manOn[r] = false;
+            driveRelay(r, false);
+            saveConfiguration();
+        }
+    }
+}
+
+void handleButtonPage() { server.send_P(200, "text/html", button_html); }
+
+void handleGetBtnCfg() {
+    static char j[2048];
+    int n = 0;
+    for (int i = 0; i < 16; i++) {
+        const BtnCfg& c = btnCfg[i];
+        n += snprintf(j + n, sizeof(j) - n, "%c{\"r\":%u,\"sa\":%u,\"la\":%u,\"ss\":%u,\"sl\":%u,\"lt\":%ld,\"on\":%lu,\"pon\":%lu,\"poff\":%lu}",
+                      i ? ',' : '[', c.r, c.sa, c.la, c.ss, c.sl, c.lt == NO_LONG ? -1L : (long)c.lt,
+                      (unsigned long)c.onS, (unsigned long)c.pOn, (unsigned long)c.pOff);
+    }
+    snprintf(j + n, sizeof(j) - n, "]");
+    server.send(200, "application/json", j);
+}
+
+// only the values that are sent get changed
+void handleSetBtnCfg() {
+    int b = server.hasArg("b") ? server.arg("b").toInt() : -1;
+    if (b < 0 || b > 15) { server.send(400, "text/plain", "bad button"); return; }
+    for (int r = 0; r < 16; r++) { if (runType[r] || buttonOverrideOn[r] || buttonForceOff[r]) endRun(r, false); btnOwner[r] = -1; }
+    for (int i = 0; i < 16; i++) btnIgnored[i] = btnDown[i];
+    BtnCfg& c = btnCfg[b];
+    auto num = [](const char* k, long old, long lo, long hi) {
+        return server.hasArg(k) ? constrain(server.arg(k).toInt(), lo, hi) : old;
+    };
+    c.r    = num("r",    c.r,    0, 15);
+    c.sa   = num("sa",   c.sa,   0, 4);
+    c.la   = num("la",   c.la,   0, 5);
+    c.ss   = num("ss",   c.ss,   0, 255);
+    c.sl   = num("sl",   c.sl,   0, 1);
+    if (server.hasArg("lt"))
+        c.lt = server.arg("lt").length() ? constrain(server.arg("lt").toInt(), 0L, 60000L) : NO_LONG;
+    c.onS  = num("on",   c.onS,  0, 86400);    // 0 = empty field
+    c.pOn  = num("pon",  c.pOn,  0, 86400);
+    c.pOff = num("poff", c.pOff, 0, 86400);
+    fs::File f = LittleFS.open("/btn2.bin", "w");
+    bool ok = f && f.write((const uint8_t*)btnCfg, sizeof(btnCfg)) == sizeof(btnCfg);
+    if (f) f.close();
+    server.send(ok ? 200 : 500, "text/plain", ok ? "ok" : "write failed");
+}
+
+static bool nothingConnected() {
+    return !mcp1Present && !mcp2Present && !mcp3Present && !bme280Present && !bh1750Present
+        && !ads1115Present[0] && !ads1115Present[1] && !ads1115Present[2];
+}
+
+static void drawStartScreen() {
+    char line[64];
+    spr.fillSprite(COL_BLACK);
+    drawUTF8(tr(STR_JOIN), 160, 16, MC_DATUM, 1, COL_GREY);
+    drawUTF8(sysConfig.ap_ssid, 160, 46, MC_DATUM, 1, COL_WHITE);
+    snprintf(line, sizeof(line), "%s: %s", tr(STR_PASS), sysConfig.ap_password[0] ? sysConfig.ap_password : tr(STR_NONE));
+    drawUTF8(line, 160, 76, MC_DATUM, 1, COL_WHITE);
+    drawUTF8(tr(STR_BROWSE), 160, 116, MC_DATUM, 1, COL_GREY);
+    snprintf(line, sizeof(line), "http://%s", WiFi.softAPIP().toString().c_str());
+    drawUTF8(line, 160, 146, MC_DATUM, 1, COL_WHITE);
+}
+
+// A button can be pressed by the push button (1) and by the touchscreen (2).
+static uint8_t btnSrc[16];
+void btnInput(int b, bool pressed, uint8_t src) {
+    uint8_t before = btnSrc[b];
+    if (pressed) btnSrc[b] |= src; else btnSrc[b] &= ~src;
+    if (!before != !btnSrc[b]) btnEdge(b, btnSrc[b] != 0);
+}
+// the finger turned into a swipe: let go without doing the short press
+void btnCancel(int b) {
+    if (btnSrc[b] != 2) { btnSrc[b] &= ~2; return; }   // push button still held
+    btnSrc[b] = 0;
+    btnDown[b] = false;
+    int r = btnCfg[b].r;
+    if (!btnIgnored[b] && runType[r] == 2 && btnOwner[r] == b) endRun(r, false);
+}
+
+// relays that are pulsing or timed are checked every 20 ms, so 0.1 s steps work
+// =============================================================================
+//  PWM OUTPUT (GPIO 44): one sensor sets the duty cycle
+// =============================================================================
+#define PWM_PIN     44
+#define PWM_CHANNEL 6
+struct PwmCfg {
+    uint8_t  on, sensor, mode, gateSensor, gateOp, spare;   // mode 0 = always, 1 = by sensor, 2 = by time
+    uint16_t from, to, freq;                                // from / to = minutes of the day
+    float    g1, g2, x1, p1, x2, p2;                        // gate values, curve points
+};
+static PwmCfg  pwmCfg = { 0, 0, 0, 0, 6, 0, 480, 1200, 1000, 0, 0, 0, 0, 3, 100 };
+static uint8_t pwmBits = 13;
+static float   pwmDuty = 0;                                 // percent at the pin
+
+static void pwmSetFrequency() {
+    pwmBits = pwmCfg.freq <= 4000 ? 13 : 10;
+    ledcSetup(PWM_CHANNEL, pwmCfg.freq, pwmBits);
+    ledcAttachPin(PWM_PIN, PWM_CHANNEL);
+    ledcWrite(PWM_CHANNEL, 0);
+}
+
+static bool pwmAllowed() {
+    if (pwmCfg.mode == 1) {                                 // same rules as a condition line
+        ConditionLine l = {};
+        l.enabled = 1;
+        l.leftSource = COND_SRC_SENSOR + pwmCfg.gateSensor;
+        l.op = pwmCfg.gateOp;
+        l.rightSource = COND_SRC_CONSTANT;
+        l.rightVal1 = pwmCfg.g1;
+        l.rightVal2 = pwmCfg.g2;
+        return evalConditionLine(l);
+    }
+    if (pwmCfg.mode == 2) {
+        uint64_t epoch = getCurrentEpoch();
+        if (epoch < MIN_UNIX_TIME_64) return false;
+        uint64_t local = getLocalEpoch(epoch);
+        struct tm* ti = gmtime64(&local);
+        if (!ti) return false;
+        int m = ti->tm_hour * 60 + ti->tm_min;
+        if (pwmCfg.from < pwmCfg.to) return m >= pwmCfg.from && m < pwmCfg.to;
+        return m >= pwmCfg.from || m < pwmCfg.to;           // over midnight
+    }
+    return true;
+}
+
+void pwmTick() {
+    static unsigned long last = 0;
+    if (millis() - last < 100) return;
+    last = millis();
+    float pct = 0;
+    if (pwmCfg.on && pwmAllowed()) {
+        float v = durSensorValue(pwmCfg.sensor);            // calibrated, NAN = faulty
+        if (!isnan(v)) {
+            float t = constrain((v - pwmCfg.x1) / (pwmCfg.x2 - pwmCfg.x1), 0.0f, 1.0f);
+            pct = pwmCfg.p1 + t * (pwmCfg.p2 - pwmCfg.p1);
+        }
+    }
+    pwmDuty = pct;
+    ledcWrite(PWM_CHANNEL, (uint32_t)(pct / 100.0f * ((1UL << pwmBits) - 1) + 0.5f));
+}
+
+void handleGetPwm() {
+    char j[320];
+    snprintf(j, sizeof(j), "{\"on\":%u,\"sensor\":%u,\"mode\":%u,\"gs\":%u,\"gop\":%u,\"g1\":%g,\"g2\":%g,"
+             "\"from\":%u,\"to\":%u,\"f\":%u,\"x1\":%g,\"p1\":%g,\"x2\":%g,\"p2\":%g,\"duty\":%.0f}",
+             pwmCfg.on, pwmCfg.sensor, pwmCfg.mode, pwmCfg.gateSensor, pwmCfg.gateOp, pwmCfg.g1, pwmCfg.g2,
+             pwmCfg.from, pwmCfg.to, pwmCfg.freq, pwmCfg.x1, pwmCfg.p1, pwmCfg.x2, pwmCfg.p2, pwmDuty);
+    server.send(200, "application/json", j);
+}
+
+void handleSavePwm() {
+    PwmCfg c = {};
+    long freq  = server.arg("f").toInt();
+    c.on         = server.arg("on").toInt() ? 1 : 0;
+    c.sensor     = constrain(server.arg("sensor").toInt(), 0, MAX_SENSORS - 1);
+    c.mode       = constrain(server.arg("mode").toInt(), 0, 2);
+    c.gateSensor = constrain(server.arg("gs").toInt(), 0, MAX_SENSORS - 1);
+    c.gateOp     = constrain(server.arg("gop").toInt(), 0, COND_OP_OK);
+    c.g1   = server.arg("g1").toFloat();
+    c.g2   = server.arg("g2").toFloat();
+    c.from = constrain(server.arg("from").toInt(), 0, 1439);
+    c.to   = constrain(server.arg("to").toInt(), 0, 1439);
+    c.freq = constrain(freq, 10, 20000);
+    c.x1   = server.arg("x1").toFloat();
+    c.p1   = server.arg("p1").toFloat();
+    c.x2   = server.arg("x2").toFloat();
+    c.p2   = server.arg("p2").toFloat();
+    if (freq < 10 || freq > 20000 || c.x1 == c.x2 || c.p1 < 0 || c.p1 > 100 || c.p2 < 0 || c.p2 > 100
+        || (c.mode == 2 && c.from == c.to)) {
+        server.send(400, "text/plain", "bad values");
+        return;
+    }
+    pwmCfg = c;
+    pwmSetFrequency();
+    fs::File f = LittleFS.open("/pwm.bin", "w");
+    bool ok = f && f.write((const uint8_t*)&pwmCfg, sizeof(pwmCfg)) == sizeof(pwmCfg);
+    if (f) f.close();
+    server.send(ok ? 200 : 500, "text/plain", ok ? "ok" : "write failed");
+}
+
+void pwmBegin() {
+    fs::File f = LittleFS.open("/pwm.bin", "r");
+    if (f) { if (f.size() == sizeof(pwmCfg)) f.read((uint8_t*)&pwmCfg, sizeof(pwmCfg)); f.close(); }
+    pwmSetFrequency();
+}
+
+float durSensorValue(int idx);
+
+float durSensorValue(int idx);
+
+// =============================================================================
+//  BATTERY CHARGER on a relay (current is limited by the resistor)
+//  All limits are percent of: cells x standard cell voltage
+// =============================================================================
+struct ChgCfg { uint8_t on, type, mode, vSen, iSen, tSen; uint16_t spare; float rated, fullI; };  // 255 = no sensor
+enum { CHG_IDLE, CHG_START, CHG_PRE, CHG_CHARGE, CHG_HOLD, CHG_KEEP, CHG_TRICKLE,
+       CHG_DONE, CHG_TIME, CHG_HIGH, CHG_FAULT, CHG_TEMP };
+struct ChgRun { uint8_t state, low; bool out, hot; unsigned long since, phase, charge, sample; float peak; };
+static ChgCfg chgCfg[16];
+static ChgRun chgRun[16];
+//                                 lead    Li-ion  LiFePO4  NiMH
+static const float CHG_CELL[]   = { 2.0f,   3.7f,   3.2f,    1.2f };
+static const float CHG_PREPCT[] = {  87,     81,     78,      83  };   // below: gentle start
+static const float CHG_TARGET[] = { 120,    111,    108,     125  };
+static const float CHG_KEEPPCT[]= { 113,    107,    103,       0  };   // lead: hold, lithium: recharge below
+static const float CHG_MAXPCT[] = { 125,    114,    114,     125  };
+
+static float chgStd(const ChgCfg& c) {                 // standard voltage of the pack
+    int cells = (int)(c.rated / CHG_CELL[c.type] + 0.5f);
+    return (cells < 1 ? 1 : cells) * CHG_CELL[c.type];
+}
+
+bool chargerOn(int r) { return chgCfg[r].on; }
+
+// longest charging time = Duration of the running plan (0 = no limit)
+static uint32_t chgLimit(int r, uint8_t slotMask, uint8_t src) {
+    for (int s = 0; s < 8; s++) {
+        const DurCfg& d = durCfg[r][s];
+        if ((src != 0 || (slotMask & (1 << s))) && d.enabled && !(d.mode == 1 && d.noLimit)) return d.maxS;
+    }
+    return 0;
+}
+
+static void chgState(ChgRun& k, uint8_t state) {
+    k.state = state; k.phase = k.sample = millis(); k.peak = 0; k.low = 0;
+}
+
+static bool chgOut(ChgRun& k, bool on) {
+    if (k.out != on) { k.out = on; k.since = millis(); }
+    return on;
+}
+
+bool chargerGate(int r, bool signal, uint8_t slotMask, uint8_t src) {
+    ChgRun& k = chgRun[r];
+    const ChgCfg& c = chgCfg[r];
+    durSrc[r] = src;
+    if (!signal || (src == 0 && !slotMask)) {          // timer or conditions off: start again next time
+        k = ChgRun(); durRunning[r] = false; durExpired[r] = false;
+        return false;
+    }
+    durRunning[r] = true;                              // lets pulseTick() run us often
+    uint32_t now = millis();
+    if (k.state == CHG_IDLE) { chgState(k, CHG_START); k.since = k.charge = now; k.out = false; }
+    if (k.state >= CHG_DONE && k.state != CHG_TEMP) return chgOut(k, false);
+
+    const float std = chgStd(c), v = durSensorValue(c.vSen);
+    if (isnan(v) || v < 0.3f * std)              { chgState(k, CHG_FAULT); return chgOut(k, false); }
+    if (v > CHG_MAXPCT[c.type] / 100.0f * std)   { chgState(k, CHG_HIGH);  return chgOut(k, false); }
+    k.hot = false;
+    if (c.tSen != 255) {
+        float t = durSensorValue(c.tSen);
+        if (isnan(t))        { chgState(k, CHG_FAULT); return chgOut(k, false); }
+        if (t < 0 || t > 45) { k.hot = true; return chgOut(k, false); }   // pause
+    }
+    const uint32_t limit = chgLimit(r, slotMask, src);
+    if (limit && k.state >= CHG_START && k.state <= CHG_HOLD && now - k.charge >= limit * 1000UL) {
+        chgState(k, CHG_TIME); durExpired[r] = true;
+        return chgOut(k, false);
+    }
+
+    const float pct = v / std * 100.0f, target = CHG_TARGET[c.type], keep = CHG_KEEPPCT[c.type];
+    const bool settled = now - k.since >= 3000;        // sensor values are cached for 1 s
+    const bool pulse = (now - k.phase) % 10000UL >= 9000UL;               // 10 %: 1 s in 10 s
+    const bool full = c.mode == 0;
+    auto finish = [&]() { chgState(k, full ? CHG_DONE : CHG_KEEP); return chgOut(k, false); };
+
+    switch (k.state) {
+        case CHG_START:
+            if (!settled) return chgOut(k, false);
+            if (c.mode == 1)      chgState(k, CHG_TRICKLE);
+            else if (c.mode == 2) chgState(k, CHG_KEEP);
+            else if (pct < CHG_PREPCT[c.type]) chgState(k, CHG_PRE);
+            else if (c.type == 0 && pct >= target) chgState(k, CHG_HOLD);
+            else if (c.type != 3 && pct >= target) return finish();
+            else chgState(k, CHG_CHARGE);
+            return chgOut(k, false);
+        case CHG_PRE:
+            if (!k.out && settled && pct >= CHG_PREPCT[c.type]) chgState(k, CHG_CHARGE);
+            return chgOut(k, pulse);
+        case CHG_CHARGE:
+            if (!k.out) return chgOut(k, true);
+            if (!settled) return true;
+            if (c.type == 0) { if (pct >= target) chgState(k, CHG_HOLD); }
+            else if (c.type != 3) { if (pct >= target) return finish(); }
+            else if (now - k.sample >= 30000UL) {      // NiMH: full when the voltage drops again
+                k.sample = now;
+                if (v > k.peak) { k.peak = v; k.low = 0; }
+                else if (now - k.phase > 300000UL && k.peak - v >= 0.004f * std) { if (++k.low >= 3) return finish(); }
+                else k.low = 0;
+            }
+            return true;
+        case CHG_HOLD:                                 // lead acid: stay at the target for a while
+            if (k.out && settled && c.iSen != 255 && pct >= 0.98f * target) {
+                float a = durSensorValue(c.iSen);
+                if (!isnan(a) && a <= c.fullI) return finish();
+            }
+            if (now - k.phase >= 7200000UL) return finish();
+            return chgOut(k, settled ? pct < target : k.out);
+        case CHG_KEEP:
+            if (c.type == 0) return chgOut(k, settled ? pct < keep : k.out);
+            if (c.type == 3) return chgOut(k, pulse);
+            if (!k.out && now - k.since >= 60000UL && pct < keep) {       // resting voltage
+                chgState(k, CHG_CHARGE); k.charge = now;
+            }
+            return chgOut(k, false);
+        case CHG_TRICKLE:
+            return chgOut(k, pulse && (c.type != 0 || k.out || pct < target));
+    }
+    return chgOut(k, false);
+}
+
+void handleGetCharger() {
+    int r = constrain(server.arg("relay").toInt(), 0, 15);
+    const ChgCfg& c = chgCfg[r];
+    float v = c.on ? durSensorValue(c.vSen) : NAN;
+    char val[16] = "null", j[240];
+    if (!isnan(v)) snprintf(val, sizeof(val), "%.2f", v);
+    snprintf(j, sizeof(j), "{\"on\":%u,\"type\":%u,\"mode\":%u,\"vs\":%u,\"is\":%u,\"ts\":%u,\"rated\":%g,\"fi\":%g,\"state\":%u,\"v\":%s}",
+             c.on, c.type, c.mode, c.vSen, c.iSen, c.tSen, c.rated, c.fullI, chgRun[r].hot ? CHG_TEMP : chgRun[r].state, val);
+    server.send(200, "application/json", j);
+}
+
+void handleSaveCharger() {
+    int r = constrain(server.arg("relay").toInt(), 0, 15);
+    ChgCfg c = {};
+    c.on    = server.arg("on").toInt() ? 1 : 0;
+    c.type  = constrain(server.arg("type").toInt(), 0, 3);
+    c.mode  = constrain(server.arg("mode").toInt(), 0, 3);
+    c.vSen  = constrain(server.arg("vs").toInt(), 0, 255);
+    c.iSen  = constrain(server.arg("is").toInt(), 0, 255);
+    c.tSen  = constrain(server.arg("ts").toInt(), 0, 255);
+    c.rated = server.arg("rated").toFloat();
+    c.fullI = server.arg("fi").toFloat();
+    // no trickle charge for lithium
+    if (c.on && (c.rated < 1 || c.rated > 100 || c.vSen >= MAX_SENSORS || (c.mode == 1 && (c.type == 1 || c.type == 2)))) {
+        server.send(400, "text/plain", "bad values");
+        return;
+    }
+    if (memcmp(&c, &chgCfg[r], sizeof(c)) != 0) {      // unchanged settings keep the charge running
+        chgCfg[r] = c; chgRun[r] = ChgRun(); durRunning[r] = false; durExpired[r] = false;
+    }
+    fs::File f = LittleFS.open("/chg.bin", "w");
+    bool ok = f && f.write((const uint8_t*)chgCfg, sizeof(chgCfg)) == sizeof(chgCfg);
+    if (f) f.close();
+    server.send(ok ? 200 : 500, "text/plain", ok ? "ok" : "write failed");
+}
+
+void chargerBegin() {
+    fs::File f = LittleFS.open("/chg.bin", "r");
+    if (f) { if (f.size() == sizeof(chgCfg)) f.read((uint8_t*)chgCfg, sizeof(chgCfg)); f.close(); }
+}
+
+void pulseTick() {
+    static unsigned long last = 0;
+    if (millis() - last < 20) return;
+    last = millis();
+    for (int i = 0; i < gpioConfig.count; i++) {
+        if (!durRunning[i] || durSrc[i] != 0 || isRelayHidden(i) || buttonOverrideOn[i] || buttonForceOff[i]
+            || relayConfigs[i].manualOverride || !lastDebouncedStateGlobal[i]
+            || !(scheduleActiveCache[i] && scheduleConditionMet[i])) continue;
+        bool out = durationGate(i, true, activeSlotMask[i]);
+        if (out != lastRelayOutputs[i]) { setRelayOutput(i, out); lastRelayOutputs[i] = out; }
+    }
+}
+
+float durSensorValue(int idx) {
+    float raw = getSensorValue(idx);
+    return isnan(raw) ? NAN : applySensorCalibration(idx, raw);
+}
+
 void processButtons() {
-    if (!mcpPresent) return;
-    uint8_t rawB = mcpReadReg(MCP_REG_GPIOA);
-    uint8_t rawA = mcpReadReg(MCP_REG_GPIOB);
+    if (!mcp2Present) return;
+    uint8_t rawB = mcp2ReadReg(MCP_REG_GPIOA);
+    uint8_t rawA = mcp2ReadReg(MCP_REG_GPIOB);
     uint16_t raw = (uint16_t)rawB | ((uint16_t)rawA << 8);
     unsigned long now = millis();
     for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
@@ -2394,7 +2906,7 @@ void processButtons() {
         }
         if (timeHasElapsed(now, buttonDebounce[i], 100) && state != buttonStable[i]) {
             buttonStable[i] = state;
-            if (!state) toggleRelayByButton(i);
+            btnInput(i, !state, 1);
         }
     }
 }
@@ -2424,6 +2936,7 @@ void displayInit() {
         return;
     }
     
+    u8f.begin(spr);
     spr.fillSprite(COL_BLACK);
     spr.pushSprite(0, 0);
 
@@ -2444,11 +2957,8 @@ void drawStatusDots() {
     const int row1 = 10;
     const int row2 = 26;
 
-    spr.setTextSize(1);
-    spr.setTextDatum(MR_DATUM);
-    spr.setTextColor(COL_GREY, COL_BLACK);
-    spr.drawString("Wifi", dotX - 8, row1, 1);
-    spr.drawString("Time", dotX - 8, row2, 1);
+    drawUTF8(tr(STR_WIFI), dotX - 8, row1, MR_DATUM, 0, COL_GREY);
+    drawUTF8(tr(STR_TIME), dotX - 8, row2, MR_DATUM, 0, COL_GREY);
     spr.fillCircle(dotX, row1, 4, wifiCol);
     spr.fillCircle(dotX, row2, 4, timeCol);
 }
@@ -2501,9 +3011,7 @@ void drawClock() {
 
     uint64_t utcEp = getCurrentEpoch();
     if (utcEp < MIN_UNIX_TIME_64) {
-        spr.setTextDatum(MC_DATUM);
-        spr.setTextColor(COL_GREY, COL_BLACK);
-        spr.drawString("No time source", 160, 85, 4);
+        drawUTF8(tr(STR_NO_TIME), 160, 85, MC_DATUM, 1, COL_GREY);
         drawStatusDots();
         return;
     }
@@ -2526,10 +3034,8 @@ void drawClock() {
     spr.setTextColor(COL_GREY, COL_BLACK);
     spr.drawString(datebuf, 160, 124, 4);
 
-    static const char* WD[] = {"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
     if (t->tm_wday >= 0 && t->tm_wday <= 6) {
-        spr.setTextColor(COL_WHITE, COL_BLACK);
-        spr.drawString(WD[t->tm_wday], 160, 156, 4);
+        drawUTF8(trWday(t->tm_wday), 160, 156, MC_DATUM, 1, COL_WHITE);
     }
 }
 
@@ -2539,56 +3045,40 @@ void drawChannelSetting(uint8_t ch) {
     drawStatusDots();
     spr.fillRect(0, 0, 6, 170, chCol);
 
-    spr.setTextDatum(TL_DATUM);
-    spr.setTextColor(COL_WHITE, COL_BLACK);
-    spr.drawString(relayConfigs[ch].name, 16, 8, 4);
+    drawUTF8(relayConfigs[ch].name, 16, 8, TL_DATUM, 1, COL_WHITE);
 
     const char* badgePrefix;
     const char* badgeSuffix;
     uint16_t prefixCol;
     uint16_t suffixCol;
     if (buttonOverrideOn[ch]) {
-        badgePrefix = "BUTTON";
-        badgeSuffix = "ON";
-        prefixCol = COL_AMBER;
-        suffixCol = COL_GREEN;
+        badgePrefix = tr(STR_BUTTON); badgeSuffix = tr(STR_ON);
+        prefixCol = COL_AMBER; suffixCol = COL_GREEN;
     } else if (buttonForceOff[ch]) {
-        badgePrefix = "BUTTON";
-        badgeSuffix = "OFF";
-        prefixCol = COL_AMBER;
-        suffixCol = COL_RED;
+        badgePrefix = tr(STR_BUTTON); badgeSuffix = tr(STR_OFF);
+        prefixCol = COL_AMBER; suffixCol = COL_RED;
     } else if (relayConfigs[ch].manualOverride) {
-        badgePrefix = "MANUAL";
-        badgeSuffix = relayConfigs[ch].manualState ? "ON" : "OFF";
+        badgePrefix = tr(STR_MANUAL);
+        badgeSuffix = relayConfigs[ch].manualState ? tr(STR_ON) : tr(STR_OFF);
         prefixCol = relayConfigs[ch].manualState ? COL_AMBER : COL_ORANGE;
         suffixCol = relayConfigs[ch].manualState ? COL_GREEN : COL_RED;
     } else if (scheduleActiveCache[ch] && !scheduleConditionMet[ch]) {
-        badgePrefix = "BLOCKED";
-        badgeSuffix = "";
-        prefixCol = COL_RED;
-        suffixCol = COL_RED;
+        badgePrefix = tr(STR_BLOCKED); badgeSuffix = "";
+        prefixCol = COL_RED; suffixCol = COL_RED;
     } else if (lastRelayOutputs[ch]) {
-        badgePrefix = "AUTO";
-        badgeSuffix = "ON";
-        prefixCol = COL_GREEN;
-        suffixCol = COL_GREEN;
+        badgePrefix = tr(STR_AUTO); badgeSuffix = tr(STR_ON);
+        prefixCol = COL_GREEN; suffixCol = COL_GREEN;
     } else {
-        badgePrefix = "AUTO";
-        badgeSuffix = "OFF";
-        prefixCol = COL_GREY;
-        suffixCol = COL_RED;
+        badgePrefix = tr(STR_AUTO); badgeSuffix = tr(STR_OFF);
+        prefixCol = COL_GREY; suffixCol = COL_RED;
     }
-    spr.setTextDatum(MR_DATUM);
     if (strlen(badgeSuffix) > 0) {
-        uint16_t suffixW = spr.textWidth(badgeSuffix, 4);
-        uint16_t spaceW  = spr.textWidth(" ", 4);
-        spr.setTextColor(suffixCol, COL_BLACK);
-        spr.drawString(badgeSuffix, 308, 52, 4);
-        spr.setTextColor(prefixCol, COL_BLACK);
-        spr.drawString(badgePrefix, 308 - suffixW - spaceW, 52, 4);
+        int16_t suffixW = u8fWidth(badgeSuffix, 1);
+        int16_t spaceW  = u8fWidth(" ", 1);
+        drawUTF8(badgeSuffix, 308, 52, MR_DATUM, 1, suffixCol);
+        drawUTF8(badgePrefix, 308 - suffixW - spaceW, 52, MR_DATUM, 1, prefixCol);
     } else {
-        spr.setTextColor(prefixCol, COL_BLACK);
-        spr.drawString(badgePrefix, 308, 52, 4);
+        drawUTF8(badgePrefix, 308, 52, MR_DATUM, 1, prefixCol);
     }
 
     int s = -1;
@@ -2596,10 +3086,8 @@ void drawChannelSetting(uint8_t ch) {
         if (relayConfigs[ch].schedule.enabled[i]) { s = i; break; }
     }
 
-    spr.setTextDatum(TL_DATUM);
     if (s < 0) {
-        spr.setTextColor(COL_DGREY, COL_BLACK);
-        spr.drawString("No schedule", 16, 78, 4);
+        drawUTF8(tr(STR_NO_SCHED), 16, 78, TL_DATUM, 1, COL_DGREY);
     } else {
         char buf[24];
         snprintf(buf, sizeof(buf), "%02d:%02d - %02d:%02d",
@@ -2607,11 +3095,8 @@ void drawChannelSetting(uint8_t ch) {
                  relayConfigs[ch].schedule.startMinute[s],
                  relayConfigs[ch].schedule.stopHour[s],
                  relayConfigs[ch].schedule.stopMinute[s]);
-        spr.setTextColor(COL_WHITE, COL_BLACK);
-        spr.drawString((relayConfigs[ch].schedule.monthMask[s] & 0x8000) ? "All day" : buf, 16, 78, 4);
+        drawUTF8((relayConfigs[ch].schedule.monthMask[s] & 0x8000) ? tr(STR_ALL_DAY) : buf, 16, 78, TL_DATUM, 1, COL_WHITE);
 
-        static const char* WD3[] = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
-        spr.setTextDatum(TC_DATUM);
         for (int d = 0; d < 7; d++) {
             // Show weekday bits for the current calendar month (0=Jan … 11=Dec)
             int mon = 0;
@@ -2626,8 +3111,7 @@ void drawChannelSetting(uint8_t ch) {
             if (mon < 0) mon = 0;
             if (mon > 11) mon = 11;
             uint16_t dayCol = (relayConfigs[ch].schedule.days[s][mon] & (1 << d)) ? COL_GREEN : COL_DGREY;
-            spr.setTextColor(dayCol, COL_BLACK);
-            spr.drawString(WD3[d], 20 + d * 42, 118, 2);
+            drawUTF8(trWdayShort(d), 20 + d * 42, 118, TC_DATUM, 0, dayCol);
         }
     }
 
@@ -2635,13 +3119,14 @@ void drawChannelSetting(uint8_t ch) {
     spr.setTextColor(COL_GREY, COL_BLACK);
     char foot[32];
     int pin = getRelayPin(ch);
-    if (pin >= MCP2_PIN_BASE) {
-        int idx = pin - MCP2_PIN_BASE;
-        snprintf(foot, sizeof(foot), "MCP2 %c%d", (idx < 8) ? 'A' : 'B', idx & 7);
+    if (pin >= MCP1_PIN_BASE) {
+        int idx = pin - MCP1_PIN_BASE;
+        snprintf(foot, sizeof(foot), "MCP1 %c%d", (idx < 8) ? 'A' : 'B', idx & 7);
     } else {
         snprintf(foot, sizeof(foot), "GPIO %d", pin);
     }
     spr.drawString(foot, 16, 148, 2);
+    if (durFault[ch]) drawUTF8(tr(STR_FAULT), 160, 160, MC_DATUM, 0, TFT_RED);
 }
 
 void drawTimerCountdown(uint8_t ch) {
@@ -2650,9 +3135,7 @@ void drawTimerCountdown(uint8_t ch) {
     uint16_t chCol = channelColor(ch);
     spr.fillRect(0, 0, 6, 170, chCol);
 
-    spr.setTextDatum(TL_DATUM);
-    spr.setTextColor(COL_WHITE, COL_BLACK);
-    spr.drawString(relayConfigs[ch].name, 16, 8, 4);
+    drawUTF8(relayConfigs[ch].name, 16, 8, TL_DATUM, 1, COL_WHITE);
 
     int remaining = activeScheduleRemaining(ch);
     if (remaining < 0) {
@@ -2663,14 +3146,10 @@ void drawTimerCountdown(uint8_t ch) {
             spr.drawString("00:00:00", 160, 70, 7);
             int barX = 20, barY = 115, barW = 280, barH = 12;
             spr.fillRect(barX, barY, barW, barH, chCol);
-            spr.setTextDatum(MC_DATUM);
-            spr.setTextColor(COL_GREY, COL_BLACK);
-            spr.drawString("FINISHED", 160, 150, 2);
+            drawUTF8(tr(STR_FINISHED), 160, 150, MC_DATUM, 0, COL_GREY);
             return;
         }
-        spr.setTextDatum(MC_DATUM);
-        spr.setTextColor(COL_AMBER, COL_BLACK);
-        spr.drawString("TIMER ACTIVE", 160, 85, 4);
+        drawUTF8(tr(STR_TIMER_ACTIVE), 160, 85, MC_DATUM, 1, COL_AMBER);
         return;
     }
 
@@ -2719,9 +3198,7 @@ void drawTimerCountdown(uint8_t ch) {
         spr.fillRect(barX, barY, fillW, barH, chCol);
     }
 
-    spr.setTextDatum(MC_DATUM);
-    spr.setTextColor(COL_GREY, COL_BLACK);
-    spr.drawString("ACTIVE - counting down", 160, 150, 2);
+    drawUTF8(tr(STR_COUNTDOWN), 160, 150, MC_DATUM, 0, COL_GREY);
 }
 
 void drawBigManual(uint8_t ch, bool on) {
@@ -2730,24 +3207,15 @@ void drawBigManual(uint8_t ch, bool on) {
     uint16_t chCol = channelColor(ch);
     spr.fillRect(0, 0, 6, 170, chCol);
 
-    spr.setTextDatum(TC_DATUM);
-    spr.setTextColor(COL_WHITE, COL_BLACK);
-    spr.drawString(relayConfigs[ch].name, 160, 20, 4);
+    drawUTF8(relayConfigs[ch].name, 160, 20, TC_DATUM, 1, COL_WHITE);
 
-    spr.setTextFont(1);
-    spr.setTextSize(7);
-    spr.setTextDatum(MC_DATUM);
-    spr.setTextColor(on ? COL_GREEN : COL_RED, COL_BLACK);
-    spr.drawString(on ? "ON" : "OFF", 160, 88);
-    spr.setTextSize(1);
+    drawUTF8(tr(on ? STR_ON : STR_OFF), 160, 88, MC_DATUM, 2, on ? COL_GREEN : COL_RED);
 
-    spr.setTextDatum(BC_DATUM);
-    spr.setTextColor(COL_GREY, COL_BLACK);
-    const char* modeText = "auto mode";
-    if (buttonOverrideOn[ch])                 modeText = "BUTTON ON";
-    else if (buttonForceOff[ch])              modeText = "BUTTON OFF";
-    else if (relayConfigs[ch].manualOverride) modeText = "manual mode";
-    spr.drawString(modeText, 160, 160, 2);
+    const char* modeText = tr(STR_AUTO_MODE);
+    if (buttonOverrideOn[ch])                 modeText = tr(STR_BTN_ON);
+    else if (buttonForceOff[ch])              modeText = tr(STR_BTN_OFF);
+    else if (relayConfigs[ch].manualOverride) modeText = tr(STR_MANUAL_MODE);
+    drawUTF8(modeText, 160, 160, BC_DATUM, 0, COL_GREY);
 }
 
 void drawConditionNotMet(uint8_t ch) {
@@ -2756,35 +3224,25 @@ void drawConditionNotMet(uint8_t ch) {
     uint16_t chCol = channelColor(ch);
     spr.fillRect(0, 0, 6, 170, chCol);
 
-    spr.setTextDatum(TC_DATUM);
-    spr.setTextColor(COL_WHITE, COL_BLACK);
-    spr.drawString(relayConfigs[ch].name, 160, 20, 4);
+    drawUTF8(relayConfigs[ch].name, 160, 20, TC_DATUM, 1, COL_WHITE);
 
-    spr.setTextDatum(MC_DATUM);
-    spr.setTextColor(COL_RED, COL_BLACK);
-    spr.drawString("CONDITION", 160, 75, 4);
-    spr.drawString("NOT MET", 160, 105, 4);
+    drawUTF8(tr(STR_COND_L1), 160, 75, MC_DATUM, 1, COL_RED);
+    drawUTF8(tr(STR_COND_L2), 160, 105, MC_DATUM, 1, COL_RED);
 
-    spr.setTextDatum(BC_DATUM);
-    spr.setTextColor(COL_GREY, COL_BLACK);
-    spr.drawString("Cannot switch on", 160, 155, 2);
+    drawUTF8(tr(STR_CANT_ON), 160, 155, BC_DATUM, 0, COL_GREY);
 }
 
 void drawMultiManualList() {
     spr.fillSprite(COL_BLACK);
     drawStatusDots();
 
-    spr.setTextDatum(TL_DATUM);
-    spr.setTextColor(COL_WHITE, COL_BLACK);
-    spr.drawString("Channels ON", 16, 8, 4);
+    drawUTF8(tr(STR_CH_ON), 16, 8, TL_DATUM, 1, COL_WHITE);
 
     int y = 45;
     for (int i = 0; i < gpioConfig.count && y <= 150; i++) {
         if ((relayConfigs[i].manualOverride && relayConfigs[i].manualState) || buttonOverrideOn[i]) {
             spr.fillRect(0, y - 2, 6, 22, channelColor(i));
-            spr.setTextDatum(TL_DATUM);
-            spr.setTextColor(COL_WHITE, COL_BLACK);
-            spr.drawString(relayConfigs[i].name, 16, y, 2);
+            drawUTF8(relayConfigs[i].name, 16, y, TL_DATUM, 0, COL_WHITE);
             y += 26;
         }
     }
@@ -2813,14 +3271,10 @@ void drawSensorPage(int page) {
         int i = list[page * 4 + row], y = 10 + row * 42;
         float v = getSensorValue(i);
         char txt[24];
-        if (i < 16) snprintf(txt, sizeof(txt), "%s", v > 0.5f ? "HIGH" : "LOW");
+        if (i < 16) snprintf(txt, sizeof(txt), "%s", v > 0.5f ? tr(STR_HIGH) : tr(STR_LOW));
         else snprintf(txt, sizeof(txt), fabs(v) >= 100 ? "%.0f %s" : "%.1f %s", v, sensors[i].unit);
-        spr.setTextDatum(TL_DATUM);
-        spr.setTextColor(TFT_WHITE, TFT_BLACK);
-        spr.drawString(sensors[i].name, 6, y, 4);
-        spr.setTextDatum(TR_DATUM);
-        spr.setTextColor(TFT_GREEN, TFT_BLACK);
-        spr.drawString(txt, 314, y, 4);
+        drawUTF8(sensors[i].name, 6, y, TL_DATUM, 1, TFT_WHITE);
+        drawUTF8(txt, 314, y, TR_DATUM, 1, TFT_GREEN);
     }
     spr.setTextDatum(oldDatum);
 }
@@ -2850,9 +3304,234 @@ void registerDisplaySensors() {
 }
 
 // Loads the ticked sensors and adds the web addresses for the checkboxes
+// =============================================================================
+//  TOUCHSCREEN (CST816 on the T-Display S3 Touch, skipped if not fitted)
+// =============================================================================
+#define TOUCH_SDA   18
+#define TOUCH_SCL   17
+#define TOUCH_RST   21
+#define TOUCH_ADDR  0x15
+#define SWIPE_LEFT_IS_NEXT  true          // set false if swiping goes the wrong way
+#define TOUCH_RESUME_MS     60000UL
+#define SWIPE_PIXELS        15            // more movement than this is not a tap
+#define RELEASE_MS          60            // finger must be gone this long to count as lifted
+#define TAP_MIN_MS          30            // shorter contacts are ignored
+#define HOLD_START_MS       150           // wait this long so a swipe is not a press
+
+enum { HOLD_CLOCK, HOLD_SENSOR, HOLD_RELAY, HOLD_COUNTDOWN };
+static bool     touchFound   = false;
+static bool     touchStopped = false;     // rotation stopped
+static uint8_t  holdType = HOLD_CLOCK, holdArg = 0;
+static unsigned long lastTouchAt = 0;
+static uint8_t  sensorPage = 0;           // rotation: 0 = none, 1..3
+
+// roll on from the page that is on the screen
+static void resumeRolling(unsigned long now) {
+    touchStopped = false;
+    sensorPage = 0;
+    rotationStep = 0;                     // clock
+    if (holdType >= HOLD_RELAY) rotationStep = holdArg + 1;
+    if (holdType == HOLD_SENSOR) {
+        sensorPage = holdArg;             // then the relays, as usual
+        for (int r = 0; r < gpioConfig.count; r++)
+            if (!isRelayHidden(r)) { rotationStep = r + 1; break; }
+    }
+    rotationStepStart = now;
+    drawnScreen = 255;                    // redraw: removes the STOPPED label
+}
+
+static void touchWrite(uint8_t reg, uint8_t val) {
+    Wire1.beginTransmission(TOUCH_ADDR);
+    Wire1.write(reg);
+    Wire1.write(val);
+    Wire1.endTransmission();
+}
+
+void touchInit() {
+    pinMode(TOUCH_RST, OUTPUT);
+    digitalWrite(TOUCH_RST, LOW);
+    delay(10);
+    digitalWrite(TOUCH_RST, HIGH);
+    delay(60);
+    Wire1.begin(TOUCH_SDA, TOUCH_SCL, 400000);
+    Wire1.setTimeOut(20);
+    Wire1.beginTransmission(TOUCH_ADDR);
+    touchFound = Wire1.endTransmission() == 0;
+    if (!touchFound) {                     // board without touch: free the pins
+        Wire1.end();
+        pinMode(TOUCH_RST, INPUT);
+        Serial.println("No touchscreen");
+        return;
+    }
+    touchWrite(0xFE, 0x01);                // no auto sleep
+    Serial.println("Touchscreen OK");
+}
+
+// true while a finger is on the screen; x = 0..319 across the landscape display
+static bool touchRead(int &x, int &up) {
+    Wire1.beginTransmission(TOUCH_ADDR);
+    Wire1.write(0x01);
+    if (Wire1.endTransmission(false) != 0) return false;
+    if (Wire1.requestFrom((uint8_t)TOUCH_ADDR, (uint8_t)6) != 6) return false;
+    uint8_t d[6];
+    for (int i = 0; i < 6; i++) d[i] = Wire1.read();   // gesture, fingers, xh, xl, yh, yl
+    int y = ((d[4] & 0x0F) << 8) | d[5];
+    if (!d[1] || y > 319) return false;
+    x = 319 - y;
+    up = ((d[2] & 0x0F) << 8) | d[3];
+    return true;
+}
+
+// the relay's first button; -1 if no button is assigned to it
+static int firstButton(int r) {
+    for (int b = 0; b < 16; b++) if (btnCfg[b].r == r) return b;
+    return -1;
+}
+
+// short tap on a relay without any button: plain push on / push off
+static void tapPlain(int r) {
+    if (btnOwner[r] >= 0 || isRelayHidden(r)) return;
+    updateScheduleCache();
+    startRun(r, 0);
+}
+
+static bool eventShowing() {
+    return displayEventScreen != 255 && !timeHasElapsed(millis(), displayEventTimestamp, 5000);
+}
+
+// stop the rotation on whatever is on the screen now
+static void holdCurrent() {
+    holdType = HOLD_CLOCK;
+    holdArg = 0;
+    if (eventShowing()) {
+        if (displayEventScreen != SCREEN_LIST) {
+            holdType = displayEventScreen == SCREEN_COUNTDOWN ? HOLD_COUNTDOWN : HOLD_RELAY;
+            holdArg = displayEventChannel;
+        }
+        displayEventScreen = 255;
+    } else if (drawnScreen == 200) {
+        holdType = HOLD_SENSOR;
+        holdArg = drawnArg;                // page 1..3
+    } else if (drawnScreen >= 1 && drawnScreen <= 16) {
+        holdType = HOLD_RELAY;
+        holdArg = drawnScreen - 1;
+    }
+    touchStopped = true;
+    drawnScreen = 255;
+}
+
+// order of the pages: clock, sensor pages, visible relays
+static void swipePage(int step) {
+    uint8_t type[20], arg[20];
+    int n = 0, cur = 0;
+    type[n] = HOLD_CLOCK; arg[n++] = 0;
+    int pages = sensorPageCount();
+    for (int p = 1; p <= pages; p++) { type[n] = HOLD_SENSOR; arg[n++] = p; }
+    for (int r = 0; r < gpioConfig.count && n < 20; r++)
+        if (!isRelayHidden(r)) { type[n] = HOLD_RELAY; arg[n++] = r; }
+    uint8_t t = holdType == HOLD_COUNTDOWN ? HOLD_RELAY : holdType;
+    for (int i = 0; i < n; i++) if (type[i] == t && arg[i] == holdArg) cur = i;
+    cur = (cur + step + n) % n;
+    holdType = type[cur];
+    holdArg = arg[cur];
+    displayEventScreen = 255;
+    drawnScreen = 255;
+}
+
+void touchTick() {
+    if (!touchFound) return;
+    static unsigned long lastPoll = 0, downAt = 0;
+    static bool down = false, swiped = false, used = false;
+    static int startX = 0, lastX = 0, startY = 0, held = -1;
+    static unsigned long lastSeen = 0;
+    unsigned long now = millis();
+    if (now - lastPoll < 10) return;
+    lastPoll = now;
+    int x = 0, y = 0;
+    bool touching = touchRead(x, y);
+    if (!pageVisited && nothingConnected()) return;     // start screen
+
+    if (touching) {
+        lastTouchAt = now;
+        lastSeen = now;
+        if (!down) {
+            down = true; swiped = false; used = false; held = -1;
+            downAt = now;
+            startX = lastX = x;
+            startY = y;
+            if (!touchStopped) { holdCurrent(); used = true; }   // first touch only stops
+            return;
+        }
+        lastX = x;
+        if (!swiped && (abs(x - startX) > SWIPE_PIXELS || abs(y - startY) > SWIPE_PIXELS)) {
+            swiped = true;
+            if (held >= 0) { btnCancel(held); held = -1; }
+        }
+        // ON while pressed and long press need the finger forwarded while it is down
+        if (!swiped && !used && held < 0 && holdType == HOLD_RELAY && now - downAt >= HOLD_START_MS
+            && !(eventShowing() && displayEventChannel != holdArg)) {
+            int b = firstButton(holdArg);
+            if (b >= 0 && (btnCfg[b].sa == 1 || (btnCfg[b].la != 5 && btnCfg[b].lt != NO_LONG))) {
+                held = b;
+                btnInput(b, true, 2);
+                btnDownAt[b] = downAt;
+            }
+        }
+        return;
+    }
+
+    if (down) {                                          // finger lifted
+        if (now - lastSeen < RELEASE_MS) return;         // just a missed reading
+        down = false;
+        if (held >= 0) { btnInput(held, false, 2); held = -1; }
+        else if (swiped) {
+            if (!used && abs(lastX - startX) > SWIPE_PIXELS) swipePage((lastX < startX) == SWIPE_LEFT_IS_NEXT ? 1 : -1);
+        } else if (!used && lastSeen - downAt >= TAP_MIN_MS) {
+            if (eventShowing() && (displayEventScreen == SCREEN_LIST || holdType != HOLD_RELAY
+                                   || displayEventChannel != holdArg)) {
+                displayEventScreen = 255;                // first close another message
+                drawnScreen = 255;
+            } else if (holdType == HOLD_RELAY) {
+                int b = firstButton(holdArg);
+                if (b < 0) tapPlain(holdArg);
+                else { btnInput(b, true, 2); btnInput(b, false, 2); }
+            } else {
+                resumeRolling(now);                      // roll again
+            }
+        }
+        return;
+    }
+
+    if (touchStopped && now - lastTouchAt >= TOUCH_RESUME_MS) {
+        for (int b = 0; b < 16; b++) if (btnDown[b]) return;   // something is held
+        resumeRolling(now);
+    }
+}
+
+// draws the page the user stopped on
+static void drawHeldPage(unsigned long now) {
+    if ((holdType >= HOLD_RELAY && isRelayHidden(holdArg)) ||
+        (holdType == HOLD_SENSOR && holdArg > sensorPageCount())) { holdType = HOLD_CLOCK; holdArg = 0; }
+    if (drawnScreen == 202 && !timeHasElapsed(now, lastRedrawAt, 500)) return;
+    drawnScreen = 202;
+    lastRedrawAt = now;
+    if (holdType == HOLD_CLOCK)          drawClock();
+    else if (holdType == HOLD_SENSOR)    drawSensorPage(holdArg - 1);
+    else if (holdType == HOLD_COUNTDOWN) drawTimerCountdown(holdArg);
+    else                                 drawChannelSetting(holdArg);
+    spr.fillRect(298, 150, 4, 14, COL_GREY);             // pause mark
+    spr.fillRect(306, 150, 4, 14, COL_GREY);
+    spr.pushSprite(0, 0);
+}
+
 void displayTick() {
     if (!displayReady) return;
     unsigned long now = millis();
+
+    if (!pageVisited && nothingConnected()) {
+        if (drawnScreen != 201) { drawnScreen = 201; drawStartScreen(); spr.pushSprite(0, 0); }
+        return;
+    }
 
     // 1. Active transient event → show for 5s
     if (displayEventScreen != 255 && !timeHasElapsed(now, displayEventTimestamp, 5000)) {
@@ -2882,7 +3561,7 @@ void displayTick() {
     }
 
     // 2. Rotation
-    static uint8_t sensorPage = 0;   // 0 = none, 1..3
+    if (touchStopped) { drawHeldPage(now); return; }
     if (sensorPage) {
         int pages = sensorPageCount();
         if (sensorPage <= pages && !timeHasElapsed(now, rotationStepStart, 4000)) {
@@ -3150,9 +3829,44 @@ void initSensorDrivers() {
     memset(sensorCacheTime, 0, sizeof(sensorCacheTime));
 }
 
+// true if the sensor's chip still answers (analog inputs themselves cannot be detected)
+static bool i2cAnswers(uint8_t addr) {
+    Wire.beginTransmission(addr);
+    return Wire.endTransmission() == 0;
+}
+
+static bool sensorAnswers(const SensorConfig& s) {
+    static bool bmeLost = false, bhLost = false;   // set up again after re-plugging
+    switch (s.type) {
+        case SENSOR_TYPE_MCP3:
+            return i2cAnswers(MCP3_I2C_ADDR);
+        case SENSOR_TYPE_BME280_T:
+        case SENSOR_TYPE_BME280_H:
+        case SENSOR_TYPE_BME280_P:
+            if (!bme280Present) return false;
+            if (!i2cAnswers(0x76) && !i2cAnswers(0x77)) { bmeLost = true; return false; }
+            if (bmeLost) bmeLost = !(bme280.begin(0x76) || bme280.begin(0x77));
+            return !bmeLost;
+        case SENSOR_TYPE_BH1750:
+            if (!bh1750Present) return false;
+            if (!i2cAnswers(0x23)) { bhLost = true; return false; }
+            if (bhLost) bhLost = !bh1750.begin(BH1750::CONTINUOUS_HIGH_RES_MODE, 0x23);
+            return !bhLost;
+        case SENSOR_TYPE_ADS1115:
+            return s.pin < 12 && i2cAnswers(0x48 + s.pin / 4);
+        case SENSOR_TYPE_MAX31865:
+            if (!max31865Present) return false;
+            if (max31865.readFault()) { max31865.clearFault(); return false; }   // broken or shorted PT100
+            return true;
+        default:
+            return true;
+    }
+}
+
 float readSensorRaw(int idx) {
     if (idx < 0 || idx >= MAX_SENSORS) return NAN;
     const SensorConfig& s = sensors[idx];
+    if (!sensorAnswers(s)) return NAN;
 
     switch (s.type) {
         case SENSOR_TYPE_MCP3:
@@ -3417,6 +4131,7 @@ bool evalConditionLine(const ConditionLine& l) {
         int idx = l.leftSource - COND_SRC_SENSOR;
         if (idx < MAX_SENSORS && isnan(getSensorValue(idx))) return false;
     }
+    if (l.op == COND_OP_OK) return true;      // it delivered a value: not faulty
     if (l.rightSource >= COND_SRC_SENSOR && l.rightSource < COND_SRC_SENSOR + MAX_SENSORS) {
         int idx = l.rightSource - COND_SRC_SENSOR;
         if (idx < MAX_SENSORS && isnan(getSensorValue(idx))) return false;
@@ -3470,8 +4185,10 @@ void setup() {
     loadSensorConfigs();
     loadButtonNames();
     loadConditions();
+    loadBtnCfg();
     loadRelayCounters();
     displayInit();
+    touchInit();
     for (int i = 0; i < MAX_RELAYS; i++) {
         initScheduleDefaults(i);
     }
@@ -3479,12 +4196,11 @@ void setup() {
     loadExtConfig();
     loadHiddenMask();
     initRelayExpander();   // ← moved: now gpioConfig.activeLow, global_active_mode, and relayConfigs.manualOverride are all loaded
-    pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
     for (int i = 0; i < gpioConfig.count; i++) {
         int pin = getRelayPin(i);
         if (pin < 0) continue;
         bool initial = relayConfigs[i].manualOverride ? relayConfigs[i].manualState : false;
-        if (pin < MCP2_PIN_BASE) {
+        if (pin < MCP1_PIN_BASE) {
             pinMode(pin, OUTPUT);
             digitalWrite(pin, isActiveLow(i) ? !initial : initial);
         }
@@ -3559,7 +4275,6 @@ void setup() {
 //  LOOP
 // =============================================================================
 void loop() {
-    checkBootButton();
     server.handleClient();
     dnsServer.processNextRequest();
     server.handleClient();   // second pass: reduce stalled browser tabs
@@ -3704,6 +4419,11 @@ void loop() {
         processRelaySchedules();
     }
     processButtons();
+    btnTick();
+    pulseTick();
+    pwmTick();
+    histTick();
+    touchTick();
     server.handleClient();
     displayTick();
     server.handleClient();
@@ -3721,11 +4441,11 @@ void initDefaults() {
     strcpy(sysConfig.ap_ssid,     "ESP32S3_16CH_Timer_Switch");
     strcpy(sysConfig.ap_password, "12345678");
     strcpy(sysConfig.ntp_server,  "time.google.com");
-    sysConfig.gmt_offset      = 28800;
+    sysConfig.gmt_offset      = 3600;
     sysConfig.daylight_offset = 0;
     sysConfig.last_rtc_epoch  = 0;
-    strcpy(sysConfig.tz_name, "Asia/Manila");
-    sysConfig.tz_rule_id      = findTzByName("Asia/Manila");
+    strcpy(sysConfig.tz_name, "Europe/Berlin");
+    sysConfig.tz_rule_id      = findTzByName("Europe/Berlin");
     if (sysConfig.tz_rule_id >= TZ_TABLE_SIZE) sysConfig.tz_rule_id = 0;
     sysConfig.tz_auto_dst     = 1;
     sysConfig.tz_reserved[0]  = 0;
@@ -3854,12 +4574,14 @@ void loadExtConfig() {
     if (extConfig.sta_enabled > 1) {
         extConfig.sta_enabled = 1;
     }
+    currentLang = (extConfig.reserved[19] < LANG_COUNT) ? extConfig.reserved[19] : LANG_EN;
 }
 
 void saveExtConfig() {
-    // Always keep hidden mask in sync with reserved bytes
+    // Always keep hidden mask and language in sync with reserved bytes
     extConfig.reserved[0] = relayHiddenMask & 0xFF;
     extConfig.reserved[1] = (relayHiddenMask >> 8) & 0xFF;
+    extConfig.reserved[19] = safeLang();
     preferences.begin(NVS_NAMESPACE, false);
     preferences.putBytes("extConfig", &extConfig, sizeof(ExtConfig));
     preferences.end();
@@ -3871,6 +4593,8 @@ void saveExtConfig() {
 void loadWebPassword() {
     preferences.begin(NVS_NAMESPACE, true);
     String p = preferences.getString("web_pass", "");
+    String u = preferences.getString("web_user", WEB_AUTH_USER);
+    strlcpy(webUser, u.length() ? u.c_str() : WEB_AUTH_USER, sizeof(webUser));
     preferences.end();
     webPass[0] = '\0';
     if (p.length() >= 4 && p.length() <= 16) {
@@ -3895,7 +4619,7 @@ void saveWebPassword(const char* pass) {
 // Returns false if response already sent (401). Empty password = open access.
 bool ensureAuth() {
     if (webPass[0] == '\0') return true;
-    if (server.authenticate(WEB_AUTH_USER, webPass)) return true;
+    if (server.authenticate(webUser, webPass)) return true;
     server.requestAuthentication(BASIC_AUTH, "ESP32 Relay");
     return false;
 }
@@ -3939,11 +4663,872 @@ void handleSaveWebPassword() {
             return;
         }
     }
+    const char* user = doc["user"] | "";
+    size_t un = strlen(user);
+    if (un) {
+        bool good = un <= 16;
+        for (size_t i = 0; i < un; i++) good = good && isalnum((unsigned char)user[i]);
+        if (!good) {
+            server.send(400, "application/json", "{\"success\":false,\"error\":\"Use only letters and numbers\"}");
+            return;
+        }
+        preferences.begin(NVS_NAMESPACE, false);
+        preferences.putString("web_user", user);
+        preferences.end();
+        strlcpy(webUser, user, sizeof(webUser));
+    }
     saveWebPassword(pw);
     server.send(200, "application/json", "{\"success\":true,\"enabled\":true}");
 }
 
 #include "board_images.h"
+
+// =============================================================================
+//  BACKUP / RESTORE of all settings, and firmware update over WiFi
+// =============================================================================
+//  File: "R16BAK1\n", u16 settings version, entries, type 0, u32 checksum
+//  Entry: u8 type (1 = NVS data, 2 = NVS text, 3 = file), u8 name length, name, u32 length, data
+static const char* const BK_BLOBS[] = { "sysConfig", "gpioConfig", "sensors", "btnNames", "relayCounters", "extConfig" };
+static const char* const BK_TEXTS[] = { "web_pass", "web_user", "mdns_host" };
+static const char* const BK_FILES[] = { "/relays.bin", "/conditions.bin", "/dur.bin", "/adj.bin", "/chg.bin",
+                                        "/pwm.bin", "/disp.bin", "/btn.bin", "/btn2.bin", "/graphs.json" };
+#define BK_TMP  "/restore.tmp"
+#define BK_MAX  200000UL
+#define BK_BLOB 16384
+
+static uint32_t bkSum;
+static void bkHash(const uint8_t* d, size_t n) { while (n--) { bkSum ^= *d++; bkSum *= 16777619UL; } }
+
+static void bkSend(const void* d, size_t n) {
+    if (!n) return;
+    bkHash((const uint8_t*)d, n);
+    server.sendContent((const char*)d, n);
+}
+
+static void bkHead(uint8_t type, const char* name, uint32_t len) {
+    uint8_t h[2] = { type, (uint8_t)strlen(name) };
+    bkSend(h, 2);
+    bkSend(name, h[1]);
+    bkSend(&len, 4);
+}
+
+void handleBackup() {
+    saveRelayCounters();
+    uint8_t* buf = (uint8_t*)malloc(BK_BLOB);
+    if (!buf) { server.send(500, "text/plain", "Out of memory"); return; }
+    server.sendHeader("Content-Disposition", "attachment; filename=\"relaytimer-backup.r16\"");
+    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+    server.send(200, "application/octet-stream", "");
+    bkSum = 2166136261UL;
+    uint16_t ver = EEPROM_VERSION;
+    bkSend("R16BAK1\n", 8);
+    bkSend(&ver, 2);
+    preferences.begin(NVS_NAMESPACE, true);
+    for (const char* k : BK_BLOBS) {
+        if (!preferences.isKey(k)) continue;
+        size_t n = preferences.getBytesLength(k);
+        if (!n || n > BK_BLOB) continue;
+        preferences.getBytes(k, buf, n);
+        bkHead(1, k, n);
+        bkSend(buf, n);
+    }
+    for (const char* k : BK_TEXTS) {
+        if (!preferences.isKey(k)) continue;
+        String s = preferences.getString(k, "");
+        bkHead(2, k, s.length());
+        bkSend(s.c_str(), s.length());
+    }
+    preferences.end();
+    for (const char* name : BK_FILES) {
+        if (!LittleFS.exists(name)) continue;
+        fs::File f = LittleFS.open(name, "r");
+        if (!f) continue;
+        uint32_t left = f.size();
+        bkHead(3, name, left);
+        while (left) {
+            size_t n = f.read(buf, left < 1024 ? left : 1024);
+            if (!n) break;
+            bkSend(buf, n);
+            left -= n;
+        }
+        f.close();
+    }
+    uint8_t end = 0;
+    bkSend(&end, 1);
+    uint32_t sum = bkSum;
+    server.sendContent((const char*)&sum, 4);
+    server.sendContent("");
+    free(buf);
+}
+
+// ---------------- restore ----------------
+static fs::File bkUp;
+static bool     bkUpOk = false;
+
+void handleRestoreUpload() {
+    HTTPUpload& up = server.upload();
+    if (up.status == UPLOAD_FILE_START) {
+        bkUpOk = (webPass[0] == '\0') || server.authenticate(webUser, webPass);
+        if (bkUpOk) { bkUp = LittleFS.open(BK_TMP, "w"); bkUpOk = (bool)bkUp; }
+    } else if (up.status == UPLOAD_FILE_WRITE && bkUpOk) {
+        if (up.totalSize + up.currentSize > BK_MAX || bkUp.write(up.buf, up.currentSize) != up.currentSize) bkUpOk = false;
+    } else if (up.status == UPLOAD_FILE_END || up.status == UPLOAD_FILE_ABORTED) {
+        if (bkUp) bkUp.close();
+        if (up.status == UPLOAD_FILE_ABORTED) bkUpOk = false;
+    }
+}
+
+static bool bkKnown(const char* name, const char* const* list, size_t n) {
+    for (size_t i = 0; i < n; i++) if (!strcmp(name, list[i])) return true;
+    return false;
+}
+#define BK_KNOWN(name, list) bkKnown(name, list, sizeof(list) / sizeof(list[0]))
+
+// apply = false only checks the file. Returns nullptr or a translation key.
+static const char* bkRead(fs::File& f, uint8_t* buf, bool apply) {
+    uint32_t size = f.size();
+    if (size < 15) return "bk_bad";
+    if (!apply) {
+        uint32_t left = size - 4, sum = 0;
+        bkSum = 2166136261UL;
+        f.seek(0);
+        while (left) {
+            size_t n = f.read(buf, left < 1024 ? left : 1024);
+            if (!n) return "bk_bad";
+            bkHash(buf, n);
+            left -= n;
+        }
+        if (f.read((uint8_t*)&sum, 4) != 4 || sum != bkSum) return "bk_bad";
+    }
+    f.seek(0);
+    uint16_t ver = 0;
+    if (f.read(buf, 8) != 8 || memcmp(buf, "R16BAK1\n", 8) || f.read((uint8_t*)&ver, 2) != 2) return "bk_bad";
+    if (ver != EEPROM_VERSION) return "bk_ver";
+    for (;;) {
+        uint8_t type = 0, nl = 0;
+        char name[32];
+        uint32_t len = 0;
+        if (f.read(&type, 1) != 1) return "bk_bad";
+        if (type == 0) return f.position() + 4 == size ? nullptr : "bk_bad";
+        if (f.read(&nl, 1) != 1 || nl >= sizeof(name) || f.read((uint8_t*)name, nl) != nl) return "bk_bad";
+        name[nl] = '\0';
+        if (f.read((uint8_t*)&len, 4) != 4 || len > size - f.position()) return "bk_bad";
+        bool ok = (type == 1 && BK_KNOWN(name, BK_BLOBS) && len > 0 && len <= BK_BLOB) ||
+                  (type == 2 && BK_KNOWN(name, BK_TEXTS) && len < 128) ||
+                  (type == 3 && BK_KNOWN(name, BK_FILES));
+        if (!ok) return "bk_bad";
+        if (!apply) { f.seek(f.position() + len); continue; }
+        if (type == 3) {
+            fs::File out = LittleFS.open(name, "w");
+            if (!out) return "bk_bad";
+            for (uint32_t left = len; left; ) {
+                size_t n = f.read(buf, left < 1024 ? left : 1024);
+                if (!n || out.write(buf, n) != n) { out.close(); return "bk_bad"; }
+                left -= n;
+            }
+            out.close();
+        } else {
+            if (f.read(buf, len) != len) return "bk_bad";
+            if (type == 1) preferences.putBytes(name, buf, len);
+            else { buf[len] = '\0'; preferences.putString(name, (const char*)buf); }
+        }
+    }
+}
+
+void handleRestore() {
+    if (!ensureAuth()) return;
+    uint8_t* buf = (uint8_t*)malloc(BK_BLOB + 1);
+    fs::File f;
+    const char* err = "bk_bad";
+    if (bkUpOk && buf) {
+        f = LittleFS.open(BK_TMP, "r");
+        if (f) err = bkRead(f, buf, false);      // check everything before anything is erased
+    }
+    bkUpOk = false;
+    bool changed = false;
+    if (!err) {
+        changed = true;
+        preferences.begin(NVS_NAMESPACE, false);
+        preferences.clear();
+        for (const char* name : BK_FILES) if (LittleFS.exists(name)) LittleFS.remove(name);
+        err = bkRead(f, buf, true);
+        preferences.end();
+    }
+    if (f) f.close();
+    free(buf);
+    LittleFS.remove(BK_TMP);
+    String resp = err ? String("{\"success\":false,\"error\":\"") + err + "\"}" : String("{\"success\":true}");
+    server.send(200, "application/json", resp);
+    if (changed) {
+        server.client().flush();
+        delay(800);
+        ESP.restart();       // load the restored settings; nothing may be saved over them first
+    }
+}
+
+// ---------------- firmware update ----------------
+static bool updStarted = false;   // flash writing began, relays are off
+static bool updOk = false;
+
+void handleUpdateUpload() {
+    HTTPUpload& up = server.upload();
+    if (up.status == UPLOAD_FILE_START) {
+        updStarted = updOk = false;
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (!updStarted) {
+            if (up.totalSize != 0 || up.currentSize < 36) return;
+            if (webPass[0] != '\0' && !server.authenticate(webUser, webPass)) return;
+            uint32_t magic;
+            memcpy(&magic, up.buf + 32, 4);
+            // only a program file (firmware.bin) for the ESP32-S3, not a merged image
+            if (up.buf[0] != 0xE9 || up.buf[12] != 9 || magic != 0xABCD5432UL) return;
+            if (!Update.begin(UPDATE_SIZE_UNKNOWN)) return;
+            updStarted = updOk = true;
+            for (int i = 0; i < gpioConfig.count; i++) setRelayOutput(i, false);
+            ledcWrite(PWM_CHANNEL, 0);
+        }
+        if (updOk && Update.write(up.buf, up.currentSize) != up.currentSize) updOk = false;
+    } else if (up.status == UPLOAD_FILE_END) {
+        if (updOk) updOk = Update.end(true);
+    } else if (up.status == UPLOAD_FILE_ABORTED && updStarted) {
+        Update.abort();
+        ESP.restart();       // old firmware stays, relays follow their settings again
+    }
+}
+
+void handleUpdate() {
+    if (!ensureAuth()) return;
+    if (updStarted && !updOk) Update.abort();
+    server.send(200, "application/json", updOk ? "{\"success\":true}" : "{\"success\":false}");
+    if (updStarted) {
+        saveRelayCounters();
+        server.client().flush();
+        delay(800);
+        ESP.restart();
+    }
+}
+
+// the program that ran before the last web update is still in the other flash slot
+void handleRollback() {
+    bool ok = Update.canRollBack() && Update.rollBack();
+    server.send(200, "application/json", ok ? "{\"success\":true}" : "{\"success\":false}");
+    if (ok) {
+        saveRelayCounters();
+        server.client().flush();
+        delay(800);
+        ESP.restart();
+    }
+}
+
+// =============================================================================
+//  UPDATE FROM GITHUB: look once a day, install only on button press
+// =============================================================================
+#define GH_LATEST "https://api.github.com/repos/Tinkermaid/Timer-Relay-16-Channel/releases/latest"
+
+// public root certificates, so the download really comes from GitHub
+static const char GH_ROOTS[] = R"pem(
+-----BEGIN CERTIFICATE-----
+MIICjzCCAhWgAwIBAgIQXIuZxVqUxdJxVt7NiYDMJjAKBggqhkjOPQQDAzCBiDEL
+MAkGA1UEBhMCVVMxEzARBgNVBAgTCk5ldyBKZXJzZXkxFDASBgNVBAcTC0plcnNl
+eSBDaXR5MR4wHAYDVQQKExVUaGUgVVNFUlRSVVNUIE5ldHdvcmsxLjAsBgNVBAMT
+JVVTRVJUcnVzdCBFQ0MgQ2VydGlmaWNhdGlvbiBBdXRob3JpdHkwHhcNMTAwMjAx
+MDAwMDAwWhcNMzgwMTE4MjM1OTU5WjCBiDELMAkGA1UEBhMCVVMxEzARBgNVBAgT
+Ck5ldyBKZXJzZXkxFDASBgNVBAcTC0plcnNleSBDaXR5MR4wHAYDVQQKExVUaGUg
+VVNFUlRSVVNUIE5ldHdvcmsxLjAsBgNVBAMTJVVTRVJUcnVzdCBFQ0MgQ2VydGlm
+aWNhdGlvbiBBdXRob3JpdHkwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQarFRaqflo
+I+d61SRvU8Za2EurxtW20eZzca7dnNYMYf3boIkDuAUU7FfO7l0/4iGzzvfUinng
+o4N+LZfQYcTxmdwlkWOrfzCjtHDix6EznPO/LlxTsV+zfTJ/ijTjeXmjQjBAMB0G
+A1UdDgQWBBQ64QmG1M8ZwpZ2dEl23OA1xmNjmjAOBgNVHQ8BAf8EBAMCAQYwDwYD
+VR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAwNoADBlAjA2Z6EWCNzklwBBHU6+4WMB
+zzuqQhFkoJ2UOQIReVx7Hfpkue4WQrO/isIJxOzksU0CMQDpKmFHjFJKS04YcPbW
+RNZu9YO6bVi9JNlWSOrvxKJGgYhqOkbRqZtNyWHa0V1Xahg=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIF3jCCA8agAwIBAgIQAf1tMPyjylGoG7xkDjUDLTANBgkqhkiG9w0BAQwFADCB
+iDELMAkGA1UEBhMCVVMxEzARBgNVBAgTCk5ldyBKZXJzZXkxFDASBgNVBAcTC0pl
+cnNleSBDaXR5MR4wHAYDVQQKExVUaGUgVVNFUlRSVVNUIE5ldHdvcmsxLjAsBgNV
+BAMTJVVTRVJUcnVzdCBSU0EgQ2VydGlmaWNhdGlvbiBBdXRob3JpdHkwHhcNMTAw
+MjAxMDAwMDAwWhcNMzgwMTE4MjM1OTU5WjCBiDELMAkGA1UEBhMCVVMxEzARBgNV
+BAgTCk5ldyBKZXJzZXkxFDASBgNVBAcTC0plcnNleSBDaXR5MR4wHAYDVQQKExVU
+aGUgVVNFUlRSVVNUIE5ldHdvcmsxLjAsBgNVBAMTJVVTRVJUcnVzdCBSU0EgQ2Vy
+dGlmaWNhdGlvbiBBdXRob3JpdHkwggIiMA0GCSqGSIb3DQEBAQUAA4ICDwAwggIK
+AoICAQCAEmUXNg7D2wiz0KxXDXbtzSfTTK1Qg2HiqiBNCS1kCdzOiZ/MPans9s/B
+3PHTsdZ7NygRK0faOca8Ohm0X6a9fZ2jY0K2dvKpOyuR+OJv0OwWIJAJPuLodMkY
+tJHUYmTbf6MG8YgYapAiPLz+E/CHFHv25B+O1ORRxhFnRghRy4YUVD+8M/5+bJz/
+Fp0YvVGONaanZshyZ9shZrHUm3gDwFA66Mzw3LyeTP6vBZY1H1dat//O+T23LLb2
+VN3I5xI6Ta5MirdcmrS3ID3KfyI0rn47aGYBROcBTkZTmzNg95S+UzeQc0PzMsNT
+79uq/nROacdrjGCT3sTHDN/hMq7MkztReJVni+49Vv4M0GkPGw/zJSZrM233bkf6
+c0Plfg6lZrEpfDKEY1WJxA3Bk1QwGROs0303p+tdOmw1XNtB1xLaqUkL39iAigmT
+Yo61Zs8liM2EuLE/pDkP2QKe6xJMlXzzawWpXhaDzLhn4ugTncxbgtNMs+1b/97l
+c6wjOy0AvzVVdAlJ2ElYGn+SNuZRkg7zJn0cTRe8yexDJtC/QV9AqURE9JnnV4ee
+UB9XVKg+/XRjL7FQZQnmWEIuQxpMtPAlR1n6BB6T1CZGSlCBst6+eLf8ZxXhyVeE
+Hg9j1uliutZfVS7qXMYoCAQlObgOK6nyTJccBz8NUvXt7y+CDwIDAQABo0IwQDAd
+BgNVHQ4EFgQUU3m/WqorSs9UgOHYm8Cd8rIDZsswDgYDVR0PAQH/BAQDAgEGMA8G
+A1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQEMBQADggIBAFzUfA3P9wF9QZllDHPF
+Up/L+M+ZBn8b2kMVn54CVVeWFPFSPCeHlCjtHzoBN6J2/FNQwISbxmtOuowhT6KO
+VWKR82kV2LyI48SqC/3vqOlLVSoGIG1VeCkZ7l8wXEskEVX/JJpuXior7gtNn3/3
+ATiUFJVDBwn7YKnuHKsSjKCaXqeYalltiz8I+8jRRa8YFWSQEg9zKC7F4iRO/Fjs
+8PRF/iKz6y+O0tlFYQXBl2+odnKPi4w2r78NBc5xjeambx9spnFixdjQg3IM8WcR
+iQycE0xyNN+81XHfqnHd4blsjDwSXWXavVcStkNr/+XeTWYRUc+ZruwXtuhxkYze
+Sf7dNXGiFSeUHM9h4ya7b6NnJSFd5t0dCy5oGzuCr+yDZ4XUmFF0sbmZgIn/f3gZ
+XHlKYC6SQK5MNyosycdiyA5d9zZbyuAlJQG03RoHnHcAP9Dc1ew91Pq7P8yF1m9/
+qS3fuQL39ZeatTXaw2ewh0qpKJ4jjv9cJ2vhsE/zB+4ALtRZh8tSQZXq9EfX7mRB
+VXyNWQKV3WKdwrnuWih0hKWbt5DHDAff9Yk2dDLWKMGwsAvgnEzDHNb842m1R0aB
+L6KCq9NjRHDEjf8tM7qtj3u1cIiuPhnPQCjY/MiQu12ZIvVS5ljFH4gxQ+6IHdfG
+jjxDah2nGN59PRbxYvnKkKj9
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICOjCCAcGgAwIBAgIQQvLM2htpN0RfFf51KBC49DAKBggqhkjOPQQDAzBfMQsw
+CQYDVQQGEwJHQjEYMBYGA1UEChMPU2VjdGlnbyBMaW1pdGVkMTYwNAYDVQQDEy1T
+ZWN0aWdvIFB1YmxpYyBTZXJ2ZXIgQXV0aGVudGljYXRpb24gUm9vdCBFNDYwHhcN
+MjEwMzIyMDAwMDAwWhcNNDYwMzIxMjM1OTU5WjBfMQswCQYDVQQGEwJHQjEYMBYG
+A1UEChMPU2VjdGlnbyBMaW1pdGVkMTYwNAYDVQQDEy1TZWN0aWdvIFB1YmxpYyBT
+ZXJ2ZXIgQXV0aGVudGljYXRpb24gUm9vdCBFNDYwdjAQBgcqhkjOPQIBBgUrgQQA
+IgNiAAR2+pmpbiDt+dd34wc7qNs9Xzjoq1WmVk/WSOrsfy2qw7LFeeyZYX8QeccC
+WvkEN/U0NSt3zn8gj1KjAIns1aeibVvjS5KToID1AZTc8GgHHs3u/iVStSBDHBv+
+6xnOQ6OjQjBAMB0GA1UdDgQWBBTRItpMWfFLXyY4qp3W7usNw/upYTAOBgNVHQ8B
+Af8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAwNnADBkAjAn7qRa
+qCG76UeXlImldCBteU/IvZNeWBj7LRoAasm4PdCkT0RHlAFWovgzJQxC36oCMB3q
+4S6ILuH5px0CMk7yn2xVdOOurvulGu7t0vzCAxHrRVxgED1cf5kDW21USAGKcw==
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIFijCCA3KgAwIBAgIQdY39i658BwD6qSWn4cetFDANBgkqhkiG9w0BAQwFADBf
+MQswCQYDVQQGEwJHQjEYMBYGA1UEChMPU2VjdGlnbyBMaW1pdGVkMTYwNAYDVQQD
+Ey1TZWN0aWdvIFB1YmxpYyBTZXJ2ZXIgQXV0aGVudGljYXRpb24gUm9vdCBSNDYw
+HhcNMjEwMzIyMDAwMDAwWhcNNDYwMzIxMjM1OTU5WjBfMQswCQYDVQQGEwJHQjEY
+MBYGA1UEChMPU2VjdGlnbyBMaW1pdGVkMTYwNAYDVQQDEy1TZWN0aWdvIFB1Ymxp
+YyBTZXJ2ZXIgQXV0aGVudGljYXRpb24gUm9vdCBSNDYwggIiMA0GCSqGSIb3DQEB
+AQUAA4ICDwAwggIKAoICAQCTvtU2UnXYASOgHEdCSe5jtrch/cSV1UgrJnwUUxDa
+ef0rty2k1Cz66jLdScK5vQ9IPXtamFSvnl0xdE8H/FAh3aTPaE8bEmNtJZlMKpnz
+SDBh+oF8HqcIStw+KxwfGExxqjWMrfhu6DtK2eWUAtaJhBOqbchPM8xQljeSM9xf
+iOefVNlI8JhD1mb9nxc4Q8UBUQvX4yMPFF1bFOdLvt30yNoDN9HWOaEhUTCDsG3X
+ME6WW5HwcCSrv0WBZEMNvSE6Lzzpng3LILVCJ8zab5vuZDCQOc2TZYEhMbUjUDM3
+IuM47fgxMMxF/mL50V0yeUKH32rMVhlATc6qu/m1dkmU8Sf4kaWD5QazYw6A3OAS
+VYCmO2a0OYctyPDQ0RTp5A1NDvZdV3LFOxxHVp3i1fuBYYzMTYCQNFu31xR13NgE
+SJ/AwSiItOkcyqex8Va3e0lMWeUgFaiEAin6OJRpmkkGj80feRQXEgyDet4fsZfu
++Zd4KKTIRJLpfSYFplhym3kT2BFfrsU4YjRosoYwjviQYZ4ybPUHNs2iTG7sijbt
+8uaZFURww3y8nDnAtOFr94MlI1fZEoDlSfB1D++N6xybVCi0ITz8fAr/73trdf+L
+HaAZBav6+CuBQug4urv7qv094PPK306Xlynt8xhW6aWWrL3DkJiy4Pmi1KZHQ3xt
+zwIDAQABo0IwQDAdBgNVHQ4EFgQUVnNYZJX5khqwEioEYnmhQBWIIUkwDgYDVR0P
+AQH/BAQDAgGGMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQEMBQADggIBAC9c
+mTz8Bl6MlC5w6tIyMY208FHVvArzZJ8HXtXBc2hkeqK5Duj5XYUtqDdFqij0lgVQ
+YKlJfp/imTYpE0RHap1VIDzYm/EDMrraQKFz6oOht0SmDpkBm+S8f74TlH7Kph52
+gDY9hAaLMyZlbcp+nv4fjFg4exqDsQ+8FxG75gbMY/qB8oFM2gsQa6H61SilzwZA
+Fv97fRheORKkU55+MkIQpiGRqRxOF3yEvJ+M0ejf5lG5Nkc/kLnHvALcWxxPDkjB
+JYOcCj+esQMzEhonrPcibCTRAUH4WAP+JWgiH5paPHxsnnVI84HxZmduTILA7rpX
+DhjvLpr3Etiga+kFpaHpaPi8TD8SHkXoUsCjvxInebnMMTzD9joiFgOgyY9mpFui
+TdaBJQbpdqQACj7LzTWb4OE4y2BThihCQRxEV+ioratF4yUQvNs+ZUH7G6aXD+u5
+dHn5HrwdVw1Hr8Mvn4dGp+smWg9WY7ViYG4A++MnESLn/pmPNPW56MORcr3Ywx65
+LvKRRFHQV80MNNVIIb/bE/FmJUNS0nAiNs2fxBx1IK1jcmMGDw4nztJqDby1ORrp
+0XZ60Vzk50lJLVU3aPAaOpg+VBeHVOmmJ1CJeyAvP/+/oYtKR5j/K3tJPsMpRmAY
+QqszKbrAKbkTidOIijlBO8n9pu0f9GBj39ItVQGL
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIDjjCCAnagAwIBAgIQAzrx5qcRqaC7KGSxHQn65TANBgkqhkiG9w0BAQsFADBh
+MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3
+d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBH
+MjAeFw0xMzA4MDExMjAwMDBaFw0zODAxMTUxMjAwMDBaMGExCzAJBgNVBAYTAlVT
+MRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5j
+b20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEcyMIIBIjANBgkqhkiG
+9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuzfNNNx7a8myaJCtSnX/RrohCgiN9RlUyfuI
+2/Ou8jqJkTx65qsGGmvPrC3oXgkkRLpimn7Wo6h+4FR1IAWsULecYxpsMNzaHxmx
+1x7e/dfgy5SDN67sH0NO3Xss0r0upS/kqbitOtSZpLYl6ZtrAGCSYP9PIUkY92eQ
+q2EGnI/yuum06ZIya7XzV+hdG82MHauVBJVJ8zUtluNJbd134/tJS7SsVQepj5Wz
+tCO7TG1F8PapspUwtP1MVYwnSlcUfIKdzXOS0xZKBgyMUNGPHgm+F6HmIcr9g+UQ
+vIOlCsRnKPZzFBQ9RnbDhxSJITRNrw9FDKZJobq7nMWxM4MphQIDAQABo0IwQDAP
+BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjAdBgNVHQ4EFgQUTiJUIBiV
+5uNu5g/6+rkS7QYXjzkwDQYJKoZIhvcNAQELBQADggEBAGBnKJRvDkhj6zHd6mcY
+1Yl9PMWLSn/pvtsrF9+wX3N3KjITOYFnQoQj8kVnNeyIv/iPsGEMNKSuIEyExtv4
+NeF22d+mQrvHRAiGfzZ0JFrabA0UWTW98kndth/Jsw1HKj2ZL7tcu7XUIOGZX1NG
+Fdtom/DzMNU+MeKNhJ7jitralj41E6Vf8PlwUHBHQRFXGU7Aj64GxJUTFy8bJZ91
+8rGOmaFvE7FBcf6IKshPECBV1/MUReXgRPTqh5Uykw7+U0b6LJ3/iyK5S9kJRaTe
+pLiaWN0bfVKfjllDiIGknibVb63dDcY3fe0Dkhvld1927jyNxF1WW6LZZm6zNTfl
+MrY=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICPzCCAcWgAwIBAgIQBVVWvPJepDU1w6QP1atFcjAKBggqhkjOPQQDAzBhMQsw
+CQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3d3cu
+ZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBHMzAe
+Fw0xMzA4MDExMjAwMDBaFw0zODAxMTUxMjAwMDBaMGExCzAJBgNVBAYTAlVTMRUw
+EwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5jb20x
+IDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEczMHYwEAYHKoZIzj0CAQYF
+K4EEACIDYgAE3afZu4q4C/sLfyHS8L6+c/MzXRq8NOrexpu80JX28MzQC7phW1FG
+fp4tn+6OYwwX7Adw9c+ELkCDnOg/QW07rdOkFFk2eJ0DQ+4QE2xy3q6Ip6FrtUPO
+Z9wj/wMco+I+o0IwQDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjAd
+BgNVHQ4EFgQUs9tIpPmhxdiuNkHMEWNpYim8S8YwCgYIKoZIzj0EAwMDaAAwZQIx
+AK288mw/EkrRLTnDCgmXc/SINoyIJ7vmiI1Qhadj+Z4y3maTD/HMsQmP3Wyr+mt/
+oAIwOWZbwmSNuJ5Q3KjVSaLtx9zRSX8XAbjIho9OjIgrqJqpisXRAL34VOKa5Vt8
+sycX
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
+WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
+ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
+MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
+h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
+0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
+A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
+T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
+B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
+B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
+KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
+OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
+jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
+qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
+rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
+HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
+hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
+ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
+3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
+NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
+ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
+TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
+jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
+oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
+4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
+mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
+emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw
+CQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2gg
+R3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00
+MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBT
+ZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgyMHYw
+EAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0HttwW
++1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9
+ItgKbppbd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0T
+AQH/BAUwAwEB/zAdBgNVHQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZI
+zj0EAwMDaAAwZQIwe3lORlCEwkSHRhtFcP9Ymd70/aTSVaYgLXTWNLxBo1BfASdW
+tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
+/q4AaOeMSQ+2b1tbFfLn
+-----END CERTIFICATE-----
+)pem";
+
+enum { GH_NONE, GH_CHECKING, GH_CURRENT, GH_NEWER, GH_NORELEASE, GH_OFFLINE, GH_FAILED };
+static volatile uint8_t ghState  = GH_NONE;
+static volatile bool    ghWanted = false;
+static char ghLatest[16] = "";
+static char ghUrl[256]   = "";
+
+static uint32_t ghNumber(const char* v) {          // "v1.2.3" -> 1002003
+    unsigned a = 0, b = 0, c = 0;
+    if (*v == 'v' || *v == 'V') v++;
+    sscanf(v, "%u.%u.%u", &a, &b, &c);
+    return a * 1000000UL + b * 1000UL + c;
+}
+
+static void ghCheck() {
+    ghState = GH_CHECKING;
+    if (WiFi.status() != WL_CONNECTED) { ghState = GH_OFFLINE; return; }
+    WiFiClientSecure client;
+    client.setCACert(GH_ROOTS);
+    HTTPClient http;
+    http.setTimeout(10000);
+    if (!http.begin(client, GH_LATEST)) { ghState = GH_FAILED; return; }
+    http.addHeader("User-Agent", "relay-timer");
+    int code = http.GET();
+    if (code != 200) {
+        http.end();
+        ghState = code == 404 ? GH_NORELEASE : GH_FAILED;
+        return;
+    }
+    StaticJsonDocument<192> filter;
+    filter["tag_name"] = true;
+    filter["assets"][0]["name"] = true;
+    filter["assets"][0]["browser_download_url"] = true;
+    DynamicJsonDocument doc(4096);
+    DeserializationError e = deserializeJson(doc, http.getString(), DeserializationOption::Filter(filter));
+    http.end();
+    if (e) { ghState = GH_FAILED; return; }
+    strlcpy(ghLatest, doc["tag_name"] | "", sizeof(ghLatest));
+    ghUrl[0] = '\0';
+    for (JsonObject a : doc["assets"].as<JsonArray>())
+        if (!strcmp(a["name"] | "", "firmware.bin")) strlcpy(ghUrl, a["browser_download_url"] | "", sizeof(ghUrl));
+    if (!ghUrl[0] || !ghLatest[0]) ghState = GH_NORELEASE;
+    else ghState = ghNumber(ghLatest) > ghNumber(FW_VERSION) ? GH_NEWER : GH_CURRENT;
+}
+
+// runs beside the main loop, so relays and buttons are never held up by the internet
+static void ghTask(void*) {
+    uint32_t next = 30000;                          // first look 30 s after start
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        bool due = (int32_t)(millis() - next) >= 0 && WiFi.status() == WL_CONNECTED;
+        if (!ghWanted && !due) continue;
+        ghCheck();
+        ghWanted = false;
+        next = millis() + (ghState == GH_FAILED ? 3600000UL : 86400000UL);
+    }
+}
+
+void handleGitHubState() {
+    StaticJsonDocument<192> doc;
+    doc["version"] = FW_VERSION;
+    doc["latest"]  = (const char*)ghLatest;
+    doc["state"]   = ghWanted ? GH_CHECKING : ghState;
+    String resp;
+    serializeJson(doc, resp);
+    server.send(200, "application/json", resp);
+}
+
+void handleGitHubCheck() {
+    ghWanted = true;
+    server.send(200, "application/json", "{\"success\":true}");
+}
+
+// Downloads and flashes. Returns false if nothing or only part was written.
+static bool ghDownload(bool& started) {
+    WiFiClientSecure client;
+    client.setCACert(GH_ROOTS);
+    HTTPClient http;
+    http.setTimeout(15000);
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    if (!http.begin(client, ghUrl)) return false;
+    http.addHeader("User-Agent", "relay-timer");
+    if (http.GET() != 200) return false;
+    int left = http.getSize();
+    WiFiClient* in = http.getStreamPtr();
+    uint8_t buf[1024];
+    uint32_t magic = 0;
+    if (left < 36 || in->readBytes(buf, 36) != 36) return false;
+    memcpy(&magic, buf + 32, 4);
+    if (buf[0] != 0xE9 || buf[12] != 9 || magic != 0xABCD5432UL) return false;   // not an ESP32-S3 program
+    if (!Update.begin(left)) return false;
+    started = true;
+    for (int i = 0; i < gpioConfig.count; i++) setRelayOutput(i, false);
+    ledcWrite(PWM_CHANNEL, 0);
+    if (Update.write(buf, 36) != 36) return false;
+    left -= 36;
+    while (left > 0) {
+        size_t n = in->readBytes(buf, left < (int)sizeof(buf) ? left : sizeof(buf));
+        if (!n || Update.write(buf, n) != n) return false;
+        left -= n;
+        delay(1);
+    }
+    return Update.end(true);
+}
+
+void handleGitHubInstall() {
+    bool started = false;
+    bool ok = !ghWanted && ghState == GH_NEWER && ghDownload(started);
+    if (started && !ok) Update.abort();
+    server.send(200, "application/json", ok ? "{\"success\":true}" : "{\"success\":false}");
+    if (started) {                                  // relays were switched off: always restart
+        saveRelayCounters();
+        server.client().flush();
+        delay(800);
+        ESP.restart();
+    }
+}
+
+// =============================================================================
+//  HISTORY: one sample per minute + switch points, for the History page
+// =============================================================================
+//  Series ids: 0..47 sensor, 64..79 relay, 80..95 button, 96..99 PWM (duty, Hz, high, low),
+//  112 charger stage, 128 pulse ON, 144 pulse OFF, 160 charger volts, 176 charging minutes
+//  (these blocks: + relay number), 192 WiFi signal, 193 free memory, 194 clock chip temperature
+//  Files /h_<day>.bin:  'S' u32 time, u8 n, n x (u8 id, float value)
+//                       'E' u32 time, u8 id, u8 state
+#define HIST_DAYS   30
+#define HIST_CFG    "/graphs.json"
+#define HIST_QUEUE  960          // bytes of switch points waiting for the next write
+#define HIST_MAXEV  10           // switch points per item and minute, then only the bar
+
+static uint8_t  histWant[32];    // one bit per series id: shown in at least one graph
+static bool     histLoaded = false;
+static uint8_t  histLast[128];   // last on/off state, 255 = not known yet
+static uint32_t histOnMs[128];
+static uint8_t  histEvents[128];
+static uint8_t  histQueue[HIST_QUEUE];
+static uint16_t histQueued = 0;
+static uint32_t histSpan = 0;    // milliseconds collected for the current minute
+
+static inline bool histWanted(int id) { return histWant[id >> 3] & (1 << (id & 7)); }
+static String histFile(uint32_t day) { return String("/h_") + String(day) + ".bin"; }
+
+// remembers which series the graphs need
+static bool histUse(const String& json) {
+    DynamicJsonDocument doc(32768);
+    if (deserializeJson(doc, json) || !doc["g"].is<JsonArray>() || doc["g"].as<JsonArray>().size() > 16) return false;
+    memset(histWant, 0, sizeof(histWant));
+    for (JsonObject g : doc["g"].as<JsonArray>())
+        for (JsonVariant v : g["i"].as<JsonArray>()) {
+            int id = v | -1;
+            if (id >= 0 && id < 255) histWant[id >> 3] |= 1 << (id & 7);
+        }
+    memset(histLast, 255, sizeof(histLast));
+    return true;
+}
+
+static void histLoad() {
+    histLoaded = true;
+    memset(histLast, 255, sizeof(histLast));
+    fs::File f = LittleFS.open(HIST_CFG, "r");
+    if (!f) return;
+    String s = f.readString();
+    f.close();
+    histUse(s);
+}
+
+// deletes days older than 30, and the oldest day when the memory gets full
+static void histClean(uint32_t day) {
+    for (uint32_t d = day - HIST_DAYS - 35; d <= day - HIST_DAYS; d++)
+        if (LittleFS.exists(histFile(d))) LittleFS.remove(histFile(d));
+    if (LittleFS.totalBytes() - LittleFS.usedBytes() >= 262144) return;
+    for (uint32_t d = day - HIST_DAYS + 1; d < day; d++)
+        if (LittleFS.exists(histFile(d))) { LittleFS.remove(histFile(d)); return; }
+}
+
+static void histWrite(uint32_t t, const uint8_t* sample, size_t len) {
+    static uint32_t cleanedDay = 0;
+    uint32_t day = t / 86400UL;
+    if (day != cleanedDay || LittleFS.totalBytes() - LittleFS.usedBytes() < 262144) {
+        histClean(day);
+        cleanedDay = day;
+    }
+    fs::File f = LittleFS.open(histFile(day), "a");
+    if (!f) return;
+    if (histQueued) f.write(histQueue, histQueued);
+    if (len) f.write(sample, len);
+    f.close();
+    histQueued = 0;
+}
+
+static void histSwitch(int id, bool on, uint32_t t, uint32_t dt) {
+    if (on) histOnMs[id] += dt;
+    if (histLast[id] == (uint8_t)on) return;
+    bool first = histLast[id] == 255;
+    histLast[id] = on;
+    if (first || histEvents[id] >= HIST_MAXEV) return;
+    histEvents[id]++;
+    if (histQueued + 7 > HIST_QUEUE) histWrite(t, nullptr, 0);
+    if (histQueued + 7 > HIST_QUEUE) return;
+    histQueue[histQueued++] = 'E';
+    memcpy(histQueue + histQueued, &t, 4); histQueued += 4;
+    histQueue[histQueued++] = (uint8_t)id;
+    histQueue[histQueued++] = (uint8_t)on;
+}
+
+void histTick() {
+    if (!histLoaded) histLoad();
+    static uint32_t lastPass = 0, lastInputs = 0, minute = 0;
+    uint32_t ms = millis();
+    uint32_t dt = ms - lastPass;
+    lastPass = ms;
+    uint64_t epoch = getCurrentEpoch();
+    if (epoch < MIN_UNIX_TIME_64) return;              // clock not set yet
+    uint32_t t = (uint32_t)epoch;
+    if (dt > 2000) dt = 0;
+
+    for (int i = 0; i < 16; i++) {
+        if (histWanted(64 + i)) histSwitch(64 + i, lastRelayOutputs[i], t, dt);
+        if (histWanted(80 + i)) histSwitch(80 + i, btnDown[i] && !btnIgnored[i], t, dt);
+    }
+    if (mcp3Present && ms - lastInputs >= 100) {       // H/L sensors
+        uint32_t step = ms - lastInputs > 2000 ? 0 : ms - lastInputs;
+        lastInputs = ms;
+        bool read = false;
+        uint16_t raw = 0;
+        for (int i = 0; i < MAX_SENSORS; i++) {
+            if (sensors[i].type != SENSOR_TYPE_MCP3 || !histWanted(i)) continue;
+            if (!read) { raw = mcp3ReadAll(); read = true; }
+            histSwitch(i, (raw >> sensors[i].pin) & 1, t, step);
+        }
+    }
+    histSpan += dt;
+
+    if (t / 60 == minute) return;
+    bool first = minute == 0;
+    minute = t / 60;
+    if (!first) {
+        static uint8_t rec[6 + 255 * 5];
+        size_t p = 6;
+        uint8_t n = 0;
+        auto add = [&](int id, float v) {
+            if (isnan(v)) return;
+            rec[p++] = (uint8_t)id;
+            memcpy(rec + p, &v, 4); p += 4;
+            n++;
+        };
+        float span = histSpan ? (float)histSpan : 60000.0f;
+        for (int id = 0; id < 255; id++) {
+            if (!histWanted(id)) continue;
+            bool onOff = (id >= 64 && id < 96) || (id < MAX_SENSORS && sensors[id].type == SENSOR_TYPE_MCP3);
+            if (onOff) {
+                if (histLast[id] != 255) add(id, min(100.0f, histOnMs[id] * 100.0f / span));
+            } else if (id < MAX_SENSORS) {
+                float v = getSensorValue(id);
+                if (!isnan(v)) add(id, applySensorCalibration(id, v));
+            } else if (id >= 96 && id <= 99) {
+                if (!pwmCfg.on || !pwmCfg.freq) continue;
+                float period = 1000.0f / pwmCfg.freq, high = period * pwmDuty / 100.0f;
+                add(id, id == 96 ? pwmDuty : id == 97 ? (float)pwmCfg.freq : id == 98 ? high : period - high);
+            } else if (id >= 112 && id < 128) {
+                if (chgCfg[id - 112].on) add(id, chgRun[id - 112].state);
+            } else if (id >= 128 && id < 160) {        // pulse times of a relay pulsed by a sensor
+                int r = id & 15;
+                if (cycLen[r]) add(id, (id < 144 ? cycOn[r] : cycLen[r] - cycOn[r]) / 1000.0f);
+            } else if (id >= 160 && id < 176) {
+                int r = id - 160;
+                if (chgCfg[r].on && chgCfg[r].vSen != 255) add(id, durSensorValue(chgCfg[r].vSen));
+            } else if (id >= 176 && id < 192) {
+                const ChgRun& k = chgRun[id - 176];
+                bool charging = (k.state >= CHG_START && k.state <= CHG_HOLD) || k.state == CHG_TRICKLE;
+                if (chgCfg[id - 176].on && charging) add(id, (millis() - k.charge) / 60000UL);
+            } else if (id == 192) {
+                if (WiFi.status() == WL_CONNECTED) add(id, WiFi.RSSI());
+            } else if (id == 193) {
+                add(id, ESP.getFreeHeap() / 1024);
+            } else if (id == 194) {
+                add(id, getRTCTemperature());
+            }
+        }
+        rec[0] = 'S';
+        memcpy(rec + 1, &t, 4);
+        rec[5] = n;
+        if (n || histQueued) histWrite(t, n ? rec : nullptr, n ? p : 0);
+    }
+    memset(histOnMs, 0, sizeof(histOnMs));
+    memset(histEvents, 0, sizeof(histEvents));
+    histSpan = 0;
+}
+
+void histWipe() {
+    for (;;) {                                          // delete one file per pass through the list
+        String victim;
+        fs::File root = LittleFS.open("/");
+        for (fs::File f = root.openNextFile(); f; f = root.openNextFile()) {
+            String n = f.name();
+            if (n.startsWith("/")) n.remove(0, 1);
+            if (n.startsWith("h_")) { victim = "/" + n; break; }
+        }
+        root.close();
+        if (!victim.length() || !LittleFS.remove(victim)) return;
+    }
+}
+
+// only the items that are in use are offered
+void handleGetHistory() {
+    if (!histLoaded) histLoad();
+    DynamicJsonDocument doc(32768);
+    JsonArray items = doc.createNestedArray("items");
+    auto item = [&](int id, const char* name, const char* kind, const char* unit) {
+        JsonObject o = items.createNestedObject();
+        o["id"] = id;
+        o["n"] = String(name);
+        o["k"] = kind;
+        o["u"] = String(unit);
+    };
+    for (int i = 0; i < MAX_SENSORS; i++) {
+        if (sensors[i].hidden) continue;
+        char unit[9] = {0};
+        memcpy(unit, sensors[i].unit, 8);
+        if (sensors[i].type == SENSOR_TYPE_MCP3) item(i, sensors[i].name, "d", "");
+        else item(i, sensors[i].name, "s", unit);
+    }
+    for (int i = 0; i < gpioConfig.count && i < 16; i++)
+        if (!isRelayHidden(i)) item(64 + i, relayConfigs[i].name, "r", "");
+    for (int i = 0; i < 16; i++) {
+        int r = btnCfg[i].r;
+        if (r < gpioConfig.count && !isRelayHidden(r)) item(80 + i, buttonNameStore.names[i], "b", "");
+    }
+    if (pwmCfg.on) {
+        item(96, "", "p", "%");
+        item(97, "", "p", "Hz");
+        item(98, "", "p", "ms");
+        item(99, "", "p", "ms");
+    }
+    for (int i = 0; i < gpioConfig.count && i < 16; i++) {
+        if (isRelayHidden(i)) continue;
+        bool pulsed = false;
+        for (int s = 0; s < 8; s++) pulsed = pulsed || adjCfg[i][s].on;
+        if (pulsed) {
+            item(128 + i, relayConfigs[i].name, "q", "s");
+            item(144 + i, relayConfigs[i].name, "q", "s");
+        }
+        if (chgCfg[i].on) {
+            item(112 + i, relayConfigs[i].name, "c", "");
+            if (chgCfg[i].vSen != 255) item(160 + i, relayConfigs[i].name, "v", "V");
+            item(176 + i, relayConfigs[i].name, "t", "min");
+        }
+    }
+    item(192, "", "h", "dBm");
+    item(193, "", "h", "KB");
+    if (rtcPresent) item(194, "", "h", "\u00b0C");
+
+    // limits: conditions that compare a sensor with a fixed value
+    JsonArray lim = doc.createNestedArray("lim");
+    auto limit = [&](int sensor, const char* op, float v, const char* relay) {
+        for (JsonObject o : lim) if (o["s"] == sensor && o["v"] == v && !strcmp(o["op"] | "", op)) return;
+        if (lim.size() >= 40) return;
+        JsonObject o = lim.createNestedObject();
+        o["s"] = sensor;
+        o["op"] = op;
+        o["v"] = v;
+        o["r"] = String(relay);
+    };
+    for (int r = 0; r < gpioConfig.count && r < 16; r++) {
+        if (isRelayHidden(r)) continue;
+        for (int s = 0; s < 8; s++) {
+            const ConditionSet& cs = relayConditions[r].slots[s];
+            for (int l = 0; l < cs.count && l < COND_LINES_MAX; l++) {
+                const ConditionLine& c = cs.lines[l];
+                int sensor = c.leftSource - COND_SRC_SENSOR;
+                if (!c.enabled || sensor < 0 || sensor >= MAX_SENSORS) continue;
+                float v = c.rightVal1;
+                if (c.op == COND_OP_BETWEEN) {
+                    limit(sensor, "\u2265", v, relayConfigs[r].name);
+                    limit(sensor, "\u2264", c.rightVal2, relayConfigs[r].name);
+                } else if (c.rightSource == COND_SRC_CONSTANT) {
+                    const char* op = c.op == COND_OP_LT ? "<" : c.op == COND_OP_LE ? "\u2264" :
+                                     c.op == COND_OP_GT ? ">" : c.op == COND_OP_GE ? "\u2265" :
+                                     c.op == COND_OP_EQ ? "=" : nullptr;
+                    if (op) limit(sensor, op, v, relayConfigs[r].name);
+                }
+            }
+        }
+    }
+
+    uint64_t epoch = getCurrentEpoch();
+    uint32_t t = epoch >= MIN_UNIX_TIME_64 ? (uint32_t)epoch : 0;
+    doc["now"] = t;
+    JsonArray days = doc.createNestedArray("days");
+    if (t) for (uint32_t d = t / 86400UL - HIST_DAYS + 1; d <= t / 86400UL; d++)
+        if (LittleFS.exists(histFile(d))) days.add(d);
+
+    String cfg = "{\"g\":[]}";
+    fs::File f = LittleFS.open(HIST_CFG, "r");
+    if (f) { String s = f.readString(); f.close(); if (s.length()) cfg = s; }
+    doc["cfg"] = serialized(cfg);
+    String resp;
+    serializeJson(doc, resp);
+    server.send(200, "application/json", resp);
+}
+
+void handleSaveHistory() {
+    String body = server.arg("plain");
+    if (body.length() == 0 || body.length() > 6000 || !histUse(body)) {
+        server.send(400, "application/json", "{\"success\":false}");
+        return;
+    }
+    histLoaded = true;
+    fs::File f = LittleFS.open(HIST_CFG, "w");
+    bool ok = f && f.print(body) == body.length();
+    if (f) f.close();
+    server.send(200, "application/json", ok ? "{\"success\":true}" : "{\"success\":false}");
+}
+
+// one day per request, so the relays are never held up for long
+void handleHistoryDay() {
+    uint32_t day = strtoul(server.arg("d").c_str(), nullptr, 10);
+    fs::File f = LittleFS.open(histFile(day), "r");
+    if (!f) { server.send(404, "text/plain", ""); return; }
+    server.streamFile(f, "application/octet-stream");
+    f.close();
+}
 
 void setupWebServer() {
     server.on("/", HTTP_GET, []() {
@@ -3970,18 +5555,7 @@ void setupWebServer() {
         if (!ensureAuth()) return;
         server.send_P(200, "text/html", system_html);
     });
-    server.on("/help", HTTP_GET, []() {
-        if (!ensureAuth()) return;
-        server.send_P(200, "text/html", help_html);
-    });
-    server.on("/help", HTTP_GET, []() {
-        if (!ensureAuth()) return;
-        server.send_P(200, "text/html", help_html);
-    });
-    server.on("/help", HTTP_GET, []() {
-        if (!ensureAuth()) return;
-        server.send_P(200, "text/html", help_html);
-    });
+    registerHelp(server, ensureAuth);
     server.on("/rename", HTTP_GET, []() {
         if (!ensureAuth()) return;
         server.send_P(200, "text/html", rename_html);
@@ -3998,6 +5572,30 @@ void setupWebServer() {
     server.on("/style.css", HTTP_GET, []() {
         server.send_P(200, "text/css", style_css);
     });
+    server.on("/lang.js", HTTP_GET, []() {
+        server.sendHeader("Cache-Control", "no-store");
+        String js;
+        js.reserve(5600);
+        js += FPSTR(getLangJs(safeLang()));
+        js += FPSTR(lang_common_js);
+        server.send(200, "application/javascript; charset=utf-8", js);
+    });
+    server.on("/api/lang", HTTP_GET, []() {
+        if (!ensureAuth()) return;
+        server.send(200, "application/json", String("{\"lang\":\"") + LANG_CODES[safeLang()] + "\"}");
+    });
+    server.on("/api/lang", HTTP_POST, []() {
+        if (!ensureAuth()) return;
+        if (!server.hasArg("plain")) { server.send(400, "application/json", "{\"success\":false}"); return; }
+        StaticJsonDocument<96> doc;
+        if (deserializeJson(doc, server.arg("plain")) || !doc.containsKey("lang")) {
+            server.send(400, "application/json", "{\"success\":false}"); return;
+        }
+        currentLang = langFromCode(doc["lang"] | "en");
+        saveExtConfig();
+        drawnScreen = 255;
+        server.send(200, "application/json", String("{\"success\":true,\"lang\":\"") + LANG_CODES[safeLang()] + "\"}");
+    });
 
     #define AUTH_WRAP(fn) [](){ if (!ensureAuth()) return; fn(); }
     server.on("/api/sensors", HTTP_GET, AUTH_WRAP(handleGetSensors));
@@ -4006,6 +5604,9 @@ void setupWebServer() {
     server.on("/api/sensor/calibrate", HTTP_POST, AUTH_WRAP(handleSensorCalibrate));
     server.on("/api/buttons", HTTP_GET, AUTH_WRAP(handleGetButtons));
     server.on("/api/button/name", HTTP_POST, AUTH_WRAP(handleButtonName));
+    server.on("/button", HTTP_GET, AUTH_WRAP(handleButtonPage));
+    server.on("/api/btncfg", HTTP_GET, AUTH_WRAP(handleGetBtnCfg));
+    server.on("/api/btncfg", HTTP_POST, AUTH_WRAP(handleSetBtnCfg));
     server.on("/api/conditions", HTTP_GET, AUTH_WRAP(handleGetConditions));
     server.on("/api/conditions/save", HTTP_POST, AUTH_WRAP(handleSaveConditions));
     server.on("/api/relays", HTTP_GET, AUTH_WRAP(handleGetRelays));
@@ -4050,6 +5651,21 @@ void setupWebServer() {
     server.on("/api/system", HTTP_GET, AUTH_WRAP(handleGetSystem));
     server.on("/api/password", HTTP_POST, handleSaveWebPassword);
     server.on("/api/reset", HTTP_POST, AUTH_WRAP(handleReset));
+    xTaskCreatePinnedToCore(ghTask, "github", 12288, nullptr, 1, nullptr, 0);
+    server.on("/api/github", HTTP_GET, AUTH_WRAP(handleGitHubState));
+    server.on("/api/github/check", HTTP_POST, AUTH_WRAP(handleGitHubCheck));
+    server.on("/api/github/install", HTTP_POST, AUTH_WRAP(handleGitHubInstall));
+    server.on("/history", HTTP_GET, []() {
+        if (!ensureAuth()) return;
+        server.send_P(200, "text/html", history_html);
+    });
+    server.on("/api/history", HTTP_GET, AUTH_WRAP(handleGetHistory));
+    server.on("/api/history/config", HTTP_POST, AUTH_WRAP(handleSaveHistory));
+    server.on("/api/history/day", HTTP_GET, AUTH_WRAP(handleHistoryDay));
+    server.on("/api/backup", HTTP_GET, AUTH_WRAP(handleBackup));
+    server.on("/api/restore", HTTP_POST, handleRestore, handleRestoreUpload);
+    server.on("/api/update", HTTP_POST, handleUpdate, handleUpdateUpload);
+    server.on("/api/rollback", HTTP_POST, AUTH_WRAP(handleRollback));
     server.on("/api/factory-reset", HTTP_POST, AUTH_WRAP(handleFactoryReset));
     server.on("/hotspot-detect.html", HTTP_GET, []() {
         server.send(200, "text/html",
@@ -4096,6 +5712,12 @@ void setupWebServer() {
     });
     registerBoardImages(server);
     registerDuration(server, ensureAuth);
+    chargerBegin();
+    server.on("/api/charger", HTTP_GET,  [](){ if (!ensureAuth()) return; handleGetCharger(); });
+    server.on("/api/charger", HTTP_POST, [](){ if (!ensureAuth()) return; handleSaveCharger(); });
+    pwmBegin();
+    server.on("/api/pwm", HTTP_GET,  [](){ if (!ensureAuth()) return; handleGetPwm(); });
+    server.on("/api/pwm", HTTP_POST, [](){ if (!ensureAuth()) return; handleSavePwm(); });
     registerDisplaySensors();
         server.begin();
 }
@@ -4389,8 +6011,9 @@ void handleRelayName() {
 }
 
 void handleGetTime() {
+    pageVisited = true;
     String ts = "--:--:--";
-    String ds = "--/--/----";
+    String ds = "--.--.----";
     String ws = "";
     uint64_t utcEp = getCurrentEpoch();
     if (utcEp >= MIN_UNIX_TIME_64) {
@@ -4400,13 +6023,11 @@ void handleGetTime() {
             char buf[12];
             sprintf(buf, "%02d:%02d:%02d", t->tm_hour, t->tm_min, t->tm_sec);
             ts = buf;
-            static const char* MON[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
             char dbuf[16];
-            snprintf(dbuf, sizeof(dbuf), "%d %s %04d", t->tm_mday, MON[t->tm_mon],
+            snprintf(dbuf, sizeof(dbuf), "%02d.%02d.%04d", t->tm_mday, t->tm_mon + 1,
                      t->tm_year + 1900);
             ds = dbuf;
-            static const char* WD[] = {"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
-            if (t->tm_wday >= 0 && t->tm_wday <= 6) ws = WD[t->tm_wday];
+            ws = trWday(t->tm_wday);
         }
     }
     String timeSourceStr = "none";
@@ -5008,6 +6629,9 @@ void handleGetSystem() {
     doc["globalActiveMode"] = extConfig.global_active_mode;
     doc["rtcPresent"] = rtcPresent;
     doc["staEnabled"] = extConfig.sta_enabled ? true : false;
+    doc["authEnabled"] = webPass[0] != '\0';
+    doc["webUser"] = (const char*)webUser;
+    doc["lang"] = LANG_CODES[safeLang()];
     doc["tzName"] = sysConfig.tz_name;
     doc["tzAutoDst"] = sysConfig.tz_auto_dst ? 1 : 0;
     uint64_t nowEp = getCurrentEpoch();
@@ -5032,17 +6656,37 @@ void handleReset() {
 
 void handleFactoryReset() {
     server.send(200, "application/json",
-        "{\"success\":true,\"message\":\"Factory reset complete. Device will restart with default settings.\"}");
+        "{\"success\":true,\"message\":\"Factory reset complete. Device will restart.\"}");
     server.client().flush();
     delay(500);
     preferences.begin(NVS_NAMESPACE, false);
     preferences.clear();
     preferences.end();
-    LittleFS.begin(true);
-    if (LittleFS.exists("/conditions.bin")) {
-        LittleFS.remove("/conditions.bin");
+    const char* files[] = {"/relays.bin", "/conditions.bin", "/dur.bin", "/adj.bin", "/chg.bin", "/pwm.bin", "/disp.bin", "/btn.bin", "/btn2.bin", "/graphs.json"};
+    histWipe();
+    for (const char* f : files) if (LittleFS.exists(f)) LittleFS.remove(f);
+    esp_wifi_restore();   // erases the WiFi data stored by the ESP32 itself
+
+    // only relay 1 visible, language English
+    memset(&extConfig, 0, sizeof(ExtConfig));
+    extConfig.magic          = EXT_CFG_MAGIC;
+    extConfig.ap_channel     = 6;
+    extConfig.ntp_sync_hours = 1;
+    extConfig.sta_enabled    = 1;
+    relayHiddenMask = 0xFFFE;
+    currentLang = LANG_EN;
+    saveExtConfig();
+
+    // only the BME280 sensors visible and shown on the display
+    for (int i = 0; i < MAX_SENSORS; i++) {
+        initSensorDefaults(i);
+        bool bme = (i >= SENSOR_BASE_BME280_T && i <= SENSOR_BASE_BME280_P);
+        sensors[i].hidden = !bme;
+        if (i < (int)sizeof(dispSel)) dispSel[i] = bme;
     }
-    LittleFS.end();
+    saveSensorConfigs();
+    fs::File out = LittleFS.open("/disp.bin", "w");
+    if (out) { out.write(dispSel, sizeof(dispSel)); out.close(); }
     delay(100);
     ESP.restart();
 }

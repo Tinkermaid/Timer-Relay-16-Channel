@@ -122,7 +122,7 @@ hr{border:none;border-top:1px solid #ECEFF1;margin:14px 0}
 const char index_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Relays</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/" class="cur">Relays</a>
@@ -131,20 +131,20 @@ const char index_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/ap">AP</a>
 <a href="/gpio">GPIO</a>
 <a href="/rename">Rename</a><a href="/sensors">Sensors</a><a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">Relay Controls &amp; Schedules</p>
+<p class="ptitle" data-i18n="rel_title">Relay Controls &amp; Schedules</p>
 <div class="grid" id="grid"></div>
 </main>
 <div id="toast"></div>
 <script>
-const D=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-const M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const D=window.I18N_D||['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const M=window.I18N_M||['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
 function toast(m,ok=true){
   const t=document.getElementById('toast');
@@ -325,16 +325,16 @@ function applyPatternToAllSelectedMonths(ri, si){
     }
   }
   markDirty(ri);
-  toast('Pattern applied to all selected months');
+  toast(tr('t_pat_ok'));
   if (typeof render === 'function') render();
 }
 
 function badgeFor(r){
-  if (r.maxTime) return {sl:'MAX TIME', sc:'bman-off'};
-  if (r.override) return {sl:'BUTTON ON', sc:'bman-on'};
-  if (r.forceOff) return {sl:'BUTTON OFF', sc:'bman-off'};
-  if (r.manual) return r.state ? {sl:'MANUAL ON', sc:'bman-on'} : {sl:'MANUAL OFF', sc:'bman-off'};
-  return r.state ? {sl:'AUTO ON', sc:'bon'} : {sl:'AUTO OFF', sc:'boff'};
+  if (r.maxTime) return {sl:tr('b_max'), sc:'bman-off'};
+  if (r.override) return {sl:tr('b_bon'), sc:'bman-on'};
+  if (r.forceOff) return {sl:tr('b_boff'), sc:'bman-off'};
+  if (r.manual) return r.state ? {sl:tr('b_mon'), sc:'bman-on'} : {sl:tr('b_moff'), sc:'bman-off'};
+  return r.state ? {sl:tr('b_aon'), sc:'bon'} : {sl:tr('b_aoff'), sc:'boff'};
 }
 function updateStatusInPlace(){
   relays.forEach((r,i)=>{
@@ -342,11 +342,11 @@ function updateStatusInPlace(){
     const b = document.getElementById('badge_'+i);
     if(b){ const st=badgeFor(r); if(b.textContent!==st.sl) b.textContent=st.sl; if(b.className!=='badge '+st.sc) b.className='badge '+st.sc; }
     if(editingRelay !== i){
-      const dn = r.name || ('Relay '+(i+1));
+      const dn = r.name || tr('relay_n', i+1);
       const nm = document.getElementById('name_'+i);
       if(nm && nm.textContent!==dn) nm.textContent=dn;
       const sb = document.querySelector('#card_'+i+' .bsave');
-      if(sb && !savingRelays[i]){ const w='\uD83D\uDCBE Save '+dn; if(sb.textContent!==w) sb.textContent=w; }
+      if(sb && !savingRelays[i]){ const w='\uD83D\uDCBE '+tr('save_x', dn); if(sb.textContent!==w) sb.textContent=w; }
     }
   });
 }
@@ -358,7 +358,7 @@ function load(forceRender){
   const g = document.getElementById('grid');
   fetchWithTimeout('/api/relays').then(r=>r.json()).then(d=>{
     loadInFlight = false;
-    if(!Array.isArray(d)){toast('Load error',false);if(g && (!Array.isArray(relays) || relays.length === 0))g.innerHTML='';return;}
+    if(!Array.isArray(d)){toast(tr('t_load_err'),false);if(g && (!Array.isArray(relays) || relays.length === 0))g.innerHTML='';return;}
     d=d.filter(r=>r&&typeof r==='object');
     d.forEach(r=>{
       if(!Array.isArray(r.schedules))r.schedules=[];
@@ -396,7 +396,7 @@ function load(forceRender){
     if(pendingLoad && busyCount === 0){ pendingLoad = false; load(); }
   }).catch(()=>{
     loadInFlight = false;
-    toast('Load error',false);
+    toast(tr('t_load_err'),false);
     if(g && (!Array.isArray(relays) || relays.length === 0)) g.innerHTML='';
     if(pendingLoad && busyCount === 0){ pendingLoad = false; load(); }
   });
@@ -418,31 +418,31 @@ function fromTS(v){const p=(v||'00:00:00').split(':');return{h:parseInt(p[0])||0
 function dayMaskToStr(d){
   if(d === undefined || d === null) d = 0x7F;
   d = d & 0x7F;
-  if(d===0x7F) return 'Everyday';
-  if(d===0) return 'None';
+  if(d===0x7F) return tr('everyday');
+  if(d===0) return tr('none');
   let s='';
   for(let i=0;i<7;i++) if(d&(1<<i)) s+=D[i]+' ';
-  return s.trim()||'None';
+  return s.trim()||tr('none');
 }
 
 function monthDayMaskToStr(md){
   let v = (md === undefined || md === null) ? 0x7FFFFFFF : md;
   v = v & 0x7FFFFFFF;
-  if(v === 0) return 'None';
-  if(v === 0x7FFFFFFF) return 'All month days';
+  if(v === 0) return tr('none');
+  if(v === 0x7FFFFFFF) return tr('all_mdays');
   let s='';
   for(let i=0;i<31;i++) if(v&(1<<i)) s+=(i+1)+',';
-  return s.replace(/,$/,'')||'None';
+  return s.replace(/,$/,'')||tr('none');
 }
 
 function monthMaskToStr(mm) {
   if (mm === undefined || mm === null) return '';
   mm = mm & 0x0FFF;
-  if (mm === 0x0FFF) return 'All months';
-  if (mm === 0) return 'None';
+  if (mm === 0x0FFF) return tr('all_mon');
+  if (mm === 0) return tr('none');
   let s='';
   for(let i=0;i<12;i++) if(mm&(1<<i)) s+=M[i]+' ';
-  return s.trim()||'None';
+  return s.trim()||tr('none');
 }
 
 function nightBadge(sc){
@@ -462,7 +462,7 @@ function nightBadge(sc){
   for(let m=0;m<12;m++) if(mMask & (1<<m)) enM.push(m);
   let info = '';
   if(enM.length === 0){
-    info = 'No months';
+    info = tr('no_months');
   } else {
     const getW = m => (sc.daysByMonth ? (sc.daysByMonth[m] || 0) : (sc.days || 0)) & 0x7F;
     const getD = m => (sc.monthDaysByMonth ? (sc.monthDaysByMonth[m] || 0) : (sc.monthDays || 0)) & 0x7FFFFFFF;
@@ -474,17 +474,17 @@ function nightBadge(sc){
     const ds = dayMaskToStr(wdBits), ms = monthDayMaskToStr(dtBits), mm = monthMaskToStr(mMask);
     let dParts = [], parts = [];
     if(wdBits) dParts.push(ds);
-    if(dtBits && ms !== 'All month days') dParts.push('Days: ' + ms);
-    if(!wdBits && dtBits === 0x7FFFFFFF) dParts.push('All month days');
-    if(!anyAct) parts.push('No days');
+    if(dtBits && dtBits !== 0x7FFFFFFF) dParts.push(tr('days_lbl') + ': ' + ms);
+    if(!wdBits && dtBits === 0x7FFFFFFF) dParts.push(tr('all_mdays'));
+    if(!anyAct) parts.push(tr('no_days'));
     else if(same) parts.push(...dParts);
-    else parts.push(M[refM] + ': ' + (dParts.length ? dParts.join(' | ') : 'No days'));
-    if(mm && mm !== 'All months') parts.push('Months: ' + mm + (same ? '' : ' (varies)'));
-    else if(!same) parts.push('Months: All (varies)');
-    info = parts.join(' | ') || 'Always';
+    else parts.push(M[refM] + ': ' + (dParts.length ? dParts.join(' | ') : tr('no_days')));
+    if(mMask !== 0x0FFF) parts.push(tr('months_lbl') + ': ' + mm + (same ? '' : ' ' + tr('varies')));
+    else if(!same) parts.push(tr('months_lbl') + ': ' + tr('all_var'));
+    info = parts.join(' | ') || tr('always');
   }
-  if(a===b) return '<span class="night always">&#x25CF; Always ON ('+info+')</span>';
-  if(a>b) return '<span class="night">&#x1F319; Overnight ('+info+')</span>';
+  if(a===b) return '<span class="night always">&#x25CF; '+tr('always_on')+' ('+info+')</span>';
+  if(a>b) return '<span class="night">&#x1F319; '+tr('overnight')+' ('+info+')</span>';
   return '<span class="night">&#x1F319; '+info+'</span>';
 }
 
@@ -587,12 +587,12 @@ function saveNameEdit(relayIdx, newName) {
     if (busyCount === 0 && pendingLoad) { pendingLoad = false; load(); }
     if (nameEditSeq[relayIdx] !== mySeq) return;
     if (d && d.success) {
-      toast('Name saved!');
+      toast(tr('t_name_ok'));
     } else {
       relays[relayIdx].name = oldName;
       const span = document.getElementById('name_' + relayIdx);
       if (span) span.textContent = oldName;
-      toast('Failed to save name', false);
+      toast(tr('t_name_fail'), false);
     }
   })
   .catch(() => {
@@ -602,7 +602,7 @@ function saveNameEdit(relayIdx, newName) {
     relays[relayIdx].name = oldName;
     const span = document.getElementById('name_' + relayIdx);
     if (span) span.textContent = oldName;
-    toast('Error saving name', false);
+    toast(tr('t_name_err'), false);
   });
 }
 
@@ -627,9 +627,12 @@ document.addEventListener('click', function(e){
 function render(){
   const g = document.getElementById('grid');
   if(!g) return;
+  const keepY = window.scrollY;
+  const keepTop = {};
+  g.querySelectorAll('.card[id^="card_"] .slist').forEach(l=>{ keepTop[l.parentNode.id] = l.scrollTop; });
   g.innerHTML='';
   if (!Array.isArray(relays) || relays.length === 0) {
-    g.innerHTML = '<div class="card" style="text-align:center;padding:40px"><p style="color:#90A4AE">No relays configured. <a href="/gpio" style="color:#1565C0">Configure GPIO pins</a></p></div>';
+    g.innerHTML = '<div class="card" style="text-align:center;padding:40px"><p style="color:#90A4AE">' + escapeHtml(tr('rel_none')) + ' <a href="/gpio" style="color:#1565C0">' + escapeHtml(tr('rel_cfg_gpio')) + '</a></p></div>';
     return;
   }
   relays.forEach((r,i)=>{
@@ -638,41 +641,20 @@ function render(){
       relays[i] = r;
     }
     if(r.hidden) return;
-    let sl, sc;
-    if (r.maxTime) {
-        sl = 'MAX TIME';
-        sc = 'bman-off';
-    } else if (r.override) {
-        sl = 'BUTTON ON';
-        sc = 'bman-on';
-    } else if (r.forceOff) {
-        sl = 'BUTTON OFF';
-        sc = 'bman-off';
-    } else if (r.manual) {
-        sl = r.state ? 'MANUAL ON' : 'MANUAL OFF';
-        sc = r.state ? 'bman-on' : 'bman-off';
-    } else if (r.maxTime) {
-        sl = 'MAX TIME';
-        sc = 'bman-off';
-    } else if (r.state) {
-        sl = 'AUTO ON';
-        sc = 'bon';
-    } else {
-        sl = 'AUTO OFF';
-        sc = 'boff';
-    }
-    const displayName = r.name || ('Relay '+(i+1));
+    const st = badgeFor(r);
+    const sl = st.sl, sc = st.sc;
+    const displayName = r.name || tr('relay_n', i+1);
     let html = `<div class="card" id="card_${i}">
 <div class="card-hdr">
-<span class="ctitle" id="name_${i}" ondblclick="startEditName(${i})" title="Double-click to rename">${escapeHtml(displayName)}</span>
+<span class="ctitle" id="name_${i}" ondblclick="startEditName(${i})" title="${escapeHtml(tr('rel_dbl'))}">${escapeHtml(displayName)}</span>
 <span class="badge ${sc}" id="badge_${i}">${sl}</span>
 </div>
 <div class="brow">
-<button type="button" class="btn bon-b" onclick="mc(${i},true)">ON</button>
-<button type="button" class="btn boff-b" onclick="mc(${i},false)">OFF</button>
-<button type="button" class="btn baut" onclick="ra(${i})">Auto</button>
-<a class="btn baut" href="/conditions?relay=${i}" style="text-decoration:none;display:inline-block">Cond</a>
-<a class="btn baut" href="/duration?relay=${i}" style="text-decoration:none;display:inline-block">Dur</a>
+<button type="button" class="btn bon-b" onclick="mc(${i},true)">${escapeHtml(tr('on'))}</button>
+<button type="button" class="btn boff-b" onclick="mc(${i},false)">${escapeHtml(tr('off'))}</button>
+<button type="button" class="btn baut" onclick="ra(${i})">${escapeHtml(tr('auto'))}</button>
+<a class="btn baut" href="/conditions?relay=${i}" style="text-decoration:none;display:inline-block">${escapeHtml(tr('rel_cond'))}</a>
+
 </div>
 <div class="slist">`;
     for(let s=0;s<NS;s++){
@@ -686,25 +668,25 @@ function render(){
       const noTime = !(sc2.startHour||sc2.startMinute||sc2.startSecond||sc2.stopHour||sc2.stopMinute||sc2.stopSecond);
       html+=`<div class="si${sc2.enabled?' act':''}" id="si_${i}_${s}">
 <div class="shdr">
-<label><input type="checkbox" id="en_${i}_${s}" ${sc2.enabled?'checked':''} onchange="uf(${i},${s},'en',this.checked)"> Sched ${s+1}</label>
+<label><input type="checkbox" id="en_${i}_${s}" ${sc2.enabled?'checked':''} onchange="uf(${i},${s},'en',this.checked)"> ${escapeHtml(tr('sched'))} ${s+1}</label>
 <span id="nb_${i}_${s}">${nightBadge(sc2)}</span>
 </div>
-<div class="trow"><span class="l">Start</span>
+<div class="trow"><span class="l" style="width:auto;min-width:32px">${escapeHtml(tr('start'))}</span>
 <input type="text" inputmode="numeric" maxlength="8" placeholder="--:--:--" id="st_${i}_${s}" style="opacity:${sc2.allDay?0.4:1}" value="${noTime?'':toTS(sc2.startHour,sc2.startMinute,sc2.startSecond)}" onclick="pickPart(this)" onchange="uf(${i},${s},'start',this.value)">
 <span class="tfmt">hh:mm:ss</span>
 </div>
-<div class="trow"><span class="l">Stop</span>
+<div class="trow"><span class="l" style="width:auto;min-width:32px">${escapeHtml(tr('stop'))}</span>
 <input type="text" inputmode="numeric" maxlength="8" placeholder="--:--:--" id="et_${i}_${s}" style="opacity:${sc2.allDay?0.4:1}" value="${noTime?'':toTS(sc2.stopHour,sc2.stopMinute,sc2.stopSecond)}" onclick="pickPart(this)" onchange="uf(${i},${s},'stop',this.value)">
 <span class="tfmt">hh:mm:ss</span>
 </div>
-<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0 0 6px"><input type="checkbox" style="width:auto" ${sc2.allDay?'checked':''} onchange="setAllDay(${i},${s},this.checked)"> All day</label>
+<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0 0 6px"><input type="checkbox" style="width:auto" ${sc2.allDay?'checked':''} onchange="setAllDay(${i},${s},this.checked)"> ${escapeHtml(tr('all_day'))}</label>
 <div class="sched-section" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-  <span>Months</span>
-  <button type="button" class="btn" style="padding:4px 10px;font-size:11px;background:${allMonths?'#1565C0':'#90A4AE'};color:#fff;margin:0" onclick="toggleAllMonths(${i},${s})">${allMonths?'All months ON':'All months'}</button>
+  <span>${escapeHtml(tr('months'))}</span>
+  <button type="button" class="btn" style="padding:4px 10px;font-size:11px;background:${allMonths?'#1565C0':'#90A4AE'};color:#fff;margin:0" onclick="toggleAllMonths(${i},${s})">${escapeHtml(tr(allMonths?'all_mon_on':'all_mon'))}</button>
 </div>
 <div class="months" id="mon_${i}_${s}">`;
       if (allMonths) {
-        html+=`<div style="font-size:13px;font-weight:700;color:#1565C0;padding:6px 2px">All months selected — click a month below to choose which one you edit</div>`;
+        html+=`<div style="font-size:13px;font-weight:700;color:#1565C0;padding:6px 2px">${escapeHtml(tr('all_mon_hint'))}</div>`;
       }
       for(let m=0;m<12;m++){
         const mask = 1<<m;
@@ -715,12 +697,12 @@ function render(){
       }
       html+=`</div>
 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 2px">
-  <div style="font-size:12px;font-weight:700;color:#1565C0">Editing: ${M[em]} — days below apply only to ${M[em]}</div>
-  <button type="button" class="btn" style="padding:4px 10px;font-size:11px;background:#FF6F00;color:#fff;margin:0" onclick="applyPatternToAllSelectedMonths(${i},${s})">Apply to all selected months</button>
+  <div style="font-size:12px;font-weight:700;color:#1565C0">${escapeHtml(tr('editing_m', M[em]))}</div>
+  <button type="button" class="btn" style="padding:4px 10px;font-size:11px;background:#FF6F00;color:#fff;margin:0" onclick="applyPatternToAllSelectedMonths(${i},${s})">${escapeHtml(tr('apply_mon'))}</button>
 </div>
 <div class="sched-section" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-  <span>Days of Week <span style="font-weight:400;color:#78909C;font-size:11px">(for ${M[em]} · OR with dates)</span></span>
-  <button type="button" class="btn" style="padding:4px 10px;font-size:11px;background:${(dayBits&0x7F)===0x7F?'#1565C0':'#90A4AE'};color:#fff;margin:0" onclick="toggleAllWeekdays(${i},${s})">${(dayBits&0x7F)===0x7F?'All weekdays ON':'All weekdays'}</button>
+  <span>${escapeHtml(tr('dow'))} <span style="font-weight:400;color:#78909C;font-size:11px">${escapeHtml(tr('dow_hint', M[em]))}</span></span>
+  <button type="button" class="btn" style="padding:4px 10px;font-size:11px;background:${(dayBits&0x7F)===0x7F?'#1565C0':'#90A4AE'};color:#fff;margin:0" onclick="toggleAllWeekdays(${i},${s})">${escapeHtml(tr((dayBits&0x7F)===0x7F?'all_wd_on':'all_wd'))}</button>
 </div>
 <div class="days" id="day_${i}_${s}">`;
       for(let d=0;d<7;d++){
@@ -729,28 +711,32 @@ function render(){
       }
       html+=`</div>
 <div class="sched-section" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-  <span>Days of Month <span style="font-weight:400;color:#78909C;font-size:11px">(for ${M[em]} · OR with weekdays)</span></span>
-  <button type="button" class="btn" style="padding:4px 10px;font-size:11px;background:${(monthDayBits&0x7FFFFFFF)===0x7FFFFFFF?'#1565C0':'#90A4AE'};color:#fff;margin:0" onclick="toggleAllMonthDays(${i},${s})">${(monthDayBits&0x7FFFFFFF)===0x7FFFFFFF?'All days ON':'All days'}</button>
+  <span>${escapeHtml(tr('dom'))} <span style="font-weight:400;color:#78909C;font-size:11px">${escapeHtml(tr('dom_hint', M[em]))}</span></span>
+  <button type="button" class="btn" style="padding:4px 10px;font-size:11px;background:${(monthDayBits&0x7FFFFFFF)===0x7FFFFFFF?'#1565C0':'#90A4AE'};color:#fff;margin:0" onclick="toggleAllMonthDays(${i},${s})">${escapeHtml(tr((monthDayBits&0x7FFFFFFF)===0x7FFFFFFF?'all_md_on':'all_md'))}</button>
 </div>
 <div class="mdays" id="mday_${i}_${s}">`;
       for(let d=0;d<31;d++){
         const mask = 1<<d;
-        html+=`<button type="button" class="mday${(monthDayBits&mask)?' on':''}" onclick="toggleMonthDay(${i},${s},${d})" title="Day ${d+1}" aria-pressed="${(monthDayBits&mask)?'true':'false'}" aria-label="Day ${d+1}">${d+1}</button>`;
+        const dn = escapeHtml(tr('day_n', d+1));
+        html+=`<button type="button" class="mday${(monthDayBits&mask)?' on':''}" onclick="toggleMonthDay(${i},${s},${d})" title="${dn}" aria-pressed="${(monthDayBits&mask)?'true':'false'}" aria-label="${dn}">${d+1}</button>`;
       }
       html+=`</div>
-<div style="font-size:11px;color:#607D8B;line-height:1.35;padding:6px 2px 2px">
-  Weekdays follow the calendar every year. Fixed dates (e.g. 1st, 15th) stay the same number. Relay runs if <b>weekday</b> or <b>date</b> matches (OR). Nothing selected = never runs.
-</div>
+<div style="font-size:11px;color:#607D8B;line-height:1.35;padding:6px 2px 2px">${escapeHtml(tr('sched_help'))}</div>
 </div>`;
     }
     html+=`</div><div style="display:flex;gap:8px;margin-top:8px;align-items:stretch">
-<button type="button" class="btn bsave" onclick="save(${i})" style="flex:1;width:auto;margin-top:0;padding:9px 12px;font-size:13px;line-height:1.2;height:auto;box-sizing:border-box">&#x1F4BE; Save ${escapeHtml(displayName)}</button>
-<button type="button" class="btn" onclick="discardSchedules(${i})" style="flex:1;width:auto;margin-top:0;padding:9px 12px;font-size:13px;line-height:1.2;height:auto;box-sizing:border-box;background:#78909C;color:#fff;border-radius:6px;font-weight:600">&#x2715; Cancel</button>
+<button type="button" class="btn bsave" onclick="save(${i})" style="flex:1;width:auto;margin-top:0;padding:9px 12px;font-size:13px;line-height:1.2;height:auto;box-sizing:border-box">&#x1F4BE; ${escapeHtml(tr('save_x', displayName))}</button>
+<button type="button" class="btn" onclick="discardSchedules(${i})" style="flex:1;width:auto;margin-top:0;padding:9px 12px;font-size:13px;line-height:1.2;height:auto;box-sizing:border-box;background:#78909C;color:#fff;border-radius:6px;font-weight:600">&#x2715; ${escapeHtml(tr('cancel'))}</button>
 </div></div>`;
     const el=document.createElement('div');
     el.innerHTML=html;
     while (el.firstChild) g.appendChild(el.firstChild);
   });
+  Object.keys(keepTop).forEach(id=>{
+    const l = document.querySelector('#'+id+' .slist');
+    if(l) l.scrollTop = keepTop[id];
+  });
+  window.scrollTo(0, keepY);
 }
 
 function toggleAllMonths(ri,si){
@@ -890,7 +876,7 @@ function uf(ri,si,field,val){
     if(!p){
       const o = relays[ri].schedules[si] || {};
       if(box) box.value = field==='start' ? toTS(o.startHour||0,o.startMinute||0,o.startSecond||0) : toTS(o.stopHour||0,o.stopMinute||0,o.stopSecond||0);
-      toast('Use 24h time hh:mm:ss', false);
+      toast(tr('t_time_fmt'), false);
       return;
     }
     val = toTS(+p[1], +p[2], +(p[3]||0));
@@ -922,12 +908,12 @@ function mc(ri,state){
   .then(r=>r.json()).then(d=>{
     busyCount--;
     if(busyCount === 0 && pendingLoad){ pendingLoad = false; load(); }
-    if(d && d.success){toast((relays[ri].name||('Relay '+(ri+1)))+' '+(state?'ON':'OFF'));requestLoad();}
-    else toast('Failed',false);
+    if(d && d.success){toast((relays[ri].name||tr('relay_n',ri+1))+' '+tr(state?'on':'off'));requestLoad();}
+    else toast(tr('failed'),false);
   }).catch(()=>{
     busyCount--;
     if(busyCount === 0 && pendingLoad){ pendingLoad = false; load(); }
-    toast('Error',false);
+    toast(tr('error'),false);
   });
 }
 
@@ -938,20 +924,22 @@ function ra(ri){
   .then(r=>r.json()).then(d=>{
     busyCount--;
     if(busyCount === 0 && pendingLoad){ pendingLoad = false; load(); }
-    if(d && d.success){toast((relays[ri].name||('Relay '+(ri+1)))+' \u2192 Auto');requestLoad();}
-    else toast('Failed',false);
+    if(d && d.success){toast(tr('t_to_auto', relays[ri].name||tr('relay_n',ri+1)));requestLoad();}
+    else toast(tr('failed'),false);
   }).catch(()=>{
     busyCount--;
     if(busyCount === 0 && pendingLoad){ pendingLoad = false; load(); }
-    toast('Error',false);
+    toast(tr('error'),false);
   });
 }
 
 function discardSchedules(ri){
   if(!relays[ri]) return;
   relays[ri]._dirty = false;
+  const list = document.querySelector('#card_'+ri+' .slist');
+  if(list) list.scrollTop = 0;
   load(true);  // reload schedules from ESP
-  toast('Changes discarded');
+  toast(tr('t_disc'));
 }
 
 function save(ri){
@@ -960,8 +948,9 @@ function save(ri){
   savingRelays[ri] = true;
   busyCount++;
   const btn = document.querySelector(`button[onclick="save(${ri})"]`);
-  if(btn){ btn.disabled = true; btn.textContent = 'Saving...'; }
-  const safeName = escapeHtml((relays[ri] && relays[ri].name) || ('Relay '+(ri+1)));
+  if(btn){ btn.disabled = true; btn.textContent = tr('saving'); }
+  const rawName = (relays[ri] && relays[ri].name) || tr('relay_n', ri+1);
+  const safeSaveLbl = '&#x1F4BE; ' + escapeHtml(tr('save_x', rawName));
   const srcSchedules = (Array.isArray(relays[ri].schedules) ? relays[ri].schedules : []).slice(0, NS);
   const payloadSchedules = srcSchedules.map(function(s){
     s = s || {};
@@ -1003,24 +992,26 @@ function save(ri){
     if(busyCount > 0) busyCount--;
     if(btn){
       btn.disabled = false;
-      btn.innerHTML = '&#x1F4BE; Save ' + safeName;
+      btn.innerHTML = safeSaveLbl;
     }
     if(busyCount === 0 && pendingLoad){ pendingLoad = false; load(); }
     if(d && d.success){
       if(relays[ri]) relays[ri]._dirty = false;
-      toast((relays[ri].name||('Relay '+(ri+1)))+' saved!');
+      const list = document.querySelector('#card_'+ri+' .slist');
+      if(list) list.scrollTop = 0;
+      toast(tr('t_saved', rawName));
     }
-    else toast('Save failed',false);
+    else toast(tr('t_save_fail'),false);
   })
   .catch(()=>{
     savingRelays[ri] = false;
     if(busyCount > 0) busyCount--;
     if(btn){
       btn.disabled = false;
-      btn.innerHTML = '&#x1F4BE; Save ' + safeName;
+      btn.innerHTML = safeSaveLbl;
     }
     if(busyCount === 0 && pendingLoad){ pendingLoad = false; load(); }
-    toast('Error',false);
+    toast(tr('error'),false);
   });
 }
 
@@ -1038,7 +1029,7 @@ setInterval(function() {
 const char wifi_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>WiFi</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -1047,58 +1038,58 @@ const char wifi_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/ap">AP</a>
 <a href="/gpio">GPIO</a>
 <a href="/rename">Rename</a><a href="/sensors">Sensors</a><a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">WiFi Station Settings</p>
+<p class="ptitle" data-i18n="wifi_title">WiFi Station Settings</p>
 <div class="card fcrd">
 <div id="status" class="alert ai" style="display:none"></div>
 
 <div class="fg">
 <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;margin-bottom:8px">
-<span style="font-size:14px;font-weight:600">WiFi Station Mode</span>
+<span style="font-size:14px;font-weight:600" data-i18n="wifi_sta">WiFi Station Mode</span>
 <button id="staToggleBtn" class="btn" style="min-width:90px;padding:8px 16px;font-weight:700;transition:all 0.2s" onclick="toggleStation()"></button>
 </label>
-<small>When disabled, ESP32S3 runs in AP-only mode (no internet/NTP). Relay schedules using internal RTC/DS3231 will still work. You can still access this UI via the AP.</small>
+<small data-i18n="wifi_sta_h">When disabled, ESP32S3 runs in AP-only mode (no internet/NTP). Relay schedules using internal RTC/DS3231 will still work. You can still access this UI via the AP.</small>
 </div>
 
 <hr>
 
 <div id="stationConfig">
 <div class="fg">
-<label>Network SSID</label>
+<label data-i18n="wifi_ssid">Network SSID</label>
 <div class="input-row">
-<input type="text" id="ssid" placeholder="Enter wifi name or scan" required>
-<button class="btn bscan" id="scanBtn" onclick="startScan()" style="white-space:nowrap">&#x1F4F6; Scan</button>
+<input type="text" id="ssid" placeholder="Enter wifi name or scan" data-i18n-ph="wifi_ssid_ph" required>
+<button class="btn bscan" id="scanBtn" onclick="startScan()" style="white-space:nowrap">&#x1F4F6; <span data-i18n="wifi_scan">Scan</span></button>
 </div>
 </div>
 <div class="netlist" id="netlist"></div>
-<div class="fg"><label>Password</label><input type="password" id="pw" placeholder="Enter password"></div>
+<div class="fg"><label data-i18n="wifi_pw">Password</label><input type="password" id="pw" placeholder="Enter password" data-i18n-ph="wifi_pw_ph"></div>
 <hr>
 <div class="fg">
-<label>IP mode</label>
+<label data-i18n="wifi_ipmode">IP mode</label>
 <select id="ipMode" onchange="toggleStaticFields()">
-<option value="dhcp">DHCP (automatic)</option>
-<option value="static">Static IP</option>
+<option value="dhcp" data-i18n="wifi_dhcp">DHCP (automatic)</option>
+<option value="static" data-i18n="wifi_static">Static IP</option>
 </select>
-<small>DHCP = router assigns IP. Static = ESP uses the address below. Prefer one method only (do not also reserve a different IP on the router).</small>
+<small data-i18n="wifi_ip_h">DHCP = router assigns IP. Static = ESP uses the address below. Prefer one method only (do not also reserve a different IP on the router).</small>
 </div>
 <div id="staticFields" style="display:none">
-<div class="fg"><label>Static IP</label>
+<div class="fg"><label data-i18n="wifi_sip">Static IP</label>
 <input type="text" id="staticIp" placeholder="e.g. 192.168.2.49" autocomplete="off"></div>
-<div class="fg"><label>Gateway</label>
+<div class="fg"><label data-i18n="wifi_gw">Gateway</label>
 <input type="text" id="gateway" placeholder="e.g. 192.168.2.1" autocomplete="off"></div>
-<div class="fg"><label>Subnet mask</label>
+<div class="fg"><label data-i18n="wifi_sn">Subnet mask</label>
 <input type="text" id="subnet" placeholder="255.255.255.0" autocomplete="off"></div>
-<div class="fg"><label>DNS</label>
+<div class="fg"><label data-i18n="wifi_dns">DNS</label>
 <input type="text" id="dns" placeholder="e.g. 192.168.2.1 or 8.8.8.8" autocomplete="off"></div>
-<small style="display:block;margin-top:4px;color:#90A4AE">Grey example text is only a hint — type over it. Subnet defaults to 255.255.255.0 when you choose Static.</small>
+<small style="display:block;margin-top:4px;color:#90A4AE" data-i18n="wifi_st_h">Grey example text is only a hint — type over it. Subnet defaults to 255.255.255.0 when you choose Static.</small>
 </div>
-<button class="btn bsave" onclick="saveWiFi()">&#x1F4BE; Save &amp; Connect</button>
+<button class="btn bsave" onclick="saveWiFi()">&#x1F4BE; <span data-i18n="wifi_save">Save &amp; Connect</span></button>
 </div>
 </div>
 </main>
@@ -1184,10 +1175,10 @@ function updateStaButton(enabled) {
     const on = !!enabled;
     btn.dataset.enabled = on ? 'true' : 'false';
     if(on) {
-        btn.textContent = '✓ ON';
+        btn.textContent = '\u2713 ' + tr('on');
         btn.className = 'btn btn-sta-on';
     } else {
-        btn.textContent = '✗ OFF';
+        btn.textContent = '\u2717 ' + tr('off');
         btn.className = 'btn btn-sta-off';
     }
     btn.style.minWidth = '90px';
@@ -1255,9 +1246,9 @@ function loadWiFiStatus() {
         if(staEnabled && d.connected){
             const span1 = document.createElement('span');
             span1.style.fontWeight = '700';
-            span1.textContent = '✓ Connected';
+            span1.textContent = '\u2713 ' + tr('wifi_conn');
             s.appendChild(span1);
-            s.appendChild(document.createTextNode(' to: '));
+            s.appendChild(document.createTextNode(' ' + tr('wifi_to') + ' '));
             const strong = document.createElement('strong');
             strong.textContent = d.ssid || '';
             s.appendChild(strong);
@@ -1270,18 +1261,18 @@ function loadWiFiStatus() {
         } else if(staEnabled && !d.connected) {
             const b1 = document.createElement('span');
             b1.style.fontWeight = '700';
-            b1.textContent = '⚠ Not Connected';
+            b1.textContent = '\u26A0 ' + tr('wifi_not_conn');
             s.appendChild(b1);
             s.appendChild(document.createElement('br'));
-            s.appendChild(document.createTextNode('Configure SSID/password above to connect to a WiFi network.'));
+            s.appendChild(document.createTextNode(tr('wifi_not_conn_m')));
             s.className = 'alert aw';
         } else {
             const b1 = document.createElement('span');
             b1.style.fontWeight = '700';
-            b1.textContent = '⛔ WiFi Station Disabled';
+            b1.textContent = '\u26D4 ' + tr('wifi_dis');
             s.appendChild(b1);
             s.appendChild(document.createElement('br'));
-            s.appendChild(document.createTextNode('ESP32S3 running in AP-only mode. Enable above to connect to WiFi networks for NTP time sync.'));
+            s.appendChild(document.createTextNode(tr('wifi_dis_m')));
             s.className = 'alert aw';
         }
     }).catch(()=>{
@@ -1292,7 +1283,7 @@ function loadWiFiStatus() {
             s.textContent = '';
             const b1 = document.createElement('span');
             b1.style.fontWeight = '700';
-            b1.textContent = '⚠ Could not refresh WiFi status';
+            b1.textContent = '\u26A0 ' + tr('wifi_ref_err');
             s.appendChild(b1);
             s.className = 'alert aw';
         }
@@ -1326,7 +1317,7 @@ function toggleStation() {
     }).then(d=>{
         btn.disabled = false;
         if(!d || typeof d !== 'object' || Array.isArray(d)){
-            toast('Failed to toggle WiFi station', false);
+            toast(tr('failed'), false);
             updateStaButton(wasEnabled);
             return;
         }
@@ -1339,10 +1330,10 @@ function toggleStation() {
                 if(scanning) endScan();
                 const nlReset = document.getElementById('netlist');
                 if(nlReset){ nlReset.innerHTML=''; nlReset.style.display='none'; }
-                toast('WiFi Station OFF \u2014 NTP unavailable; use RTC/Browser sync', false);
+                toast(tr('wifi_sta_off'), false);
             } else {
                 window._staDisabled = false;
-                toast('WiFi Station ON', true);
+                toast(tr('wifi_sta_on'), true);
             }
             const stationDiv = document.getElementById('stationConfig');
             if(stationDiv) {
@@ -1352,12 +1343,12 @@ function toggleStation() {
             }
             loadWiFiStatus();
         } else {
-            toast('Failed to toggle WiFi station', false);
+            toast(tr('failed'), false);
             updateStaButton(wasEnabled);
         }
     }).catch(()=>{
         btn.disabled = false;
-        toast('Error toggling WiFi station', false);
+        toast(tr('error'), false);
         updateStaButton(wasEnabled);
         setTimeout(loadWiFiStatus, 1000);
     });
@@ -1366,7 +1357,7 @@ function toggleStation() {
 let scanTimer=null,scanning=false;
 function startScan(){
     if(!isStaEnabled()) {
-        toast('Please enable WiFi Station Mode first', false);
+        toast(tr('wifi_en_first'), false);
         return;
     }
     window._staDisabled = false;
@@ -1374,13 +1365,13 @@ function startScan(){
     scanning=true;
     const scanBtn = document.getElementById('scanBtn');
     if(scanBtn){
-        scanBtn.textContent = '\u23F3 Scanning\u2026';
+        scanBtn.textContent = '\u23F3 ' + tr('wifi_scanning');
         scanBtn.disabled = true;
     }
     const nl = document.getElementById('netlist');
     if(nl){
         nl.style.display = 'block';
-        nl.innerHTML = '<div style="text-align:center;color:#90A4AE;padding:12px;font-size:13px">📡 Scanning for networks...</div>';
+        nl.innerHTML = '<div style="text-align:center;color:#90A4AE;padding:12px;font-size:13px">\uD83D\uDCE1 ' + tr('wifi_scanning_msg') + '</div>';
     }
     fetchWithTimeout('/api/wifi/scan', {method:'POST'}, 10000)
     .then(r => {
@@ -1394,7 +1385,7 @@ function startScan(){
     })
     .catch(()=>{
         endScan();
-        toast('Scan failed \u2014 enable WiFi Station', false);
+        toast(tr('wifi_scan_fail'), false);
         const nl2 = document.getElementById('netlist');
         if(nl2){ nl2.innerHTML = ''; nl2.style.display = 'none'; }
     });
@@ -1419,14 +1410,14 @@ function pollScan(){
         pollScan._inflight = false;
         if(scanTimer){ clearInterval(scanTimer); scanTimer=null; }
         endScan();
-        toast('Scan poll failed', false);
+        toast(tr('wifi_poll_fail'), false);
     });
 }
 function endScan(){
     scanning = false;
     const btn = document.getElementById('scanBtn');
     if(btn){
-        btn.textContent = '\uD83D\uDCF6 Scan';
+        btn.textContent = '\uD83D\uDCF6 ' + tr('wifi_scan');
         btn.disabled = false;
     }
 }
@@ -1434,11 +1425,11 @@ function renderNets(nets){
     const nl = document.getElementById('netlist');
     if(!nl) return;
     if(!Array.isArray(nets) || nets.length === 0){
-        nl.innerHTML = '<div style="color:#90A4AE;text-align:center;padding:8px;font-size:13px">No networks found. Make sure WiFi is enabled.</div>';
+        nl.innerHTML = '<div style="color:#90A4AE;text-align:center;padding:8px;font-size:13px">' + tr('wifi_none') + '</div>';
         return;
     }
     const frag=document.createDocumentFragment();
-    const hdr=document.createElement('div');hdr.className='net-hdr';hdr.textContent='Available Networks';frag.appendChild(hdr);
+    const hdr=document.createElement('div');hdr.className='net-hdr';hdr.textContent=tr('wifi_avail');frag.appendChild(hdr);
     const sorted = nets.slice().sort((a,b)=>(b.rssi||0)-(a.rssi||0));
     sorted.forEach(n=>{
         const d=document.createElement('div');d.className='netitem';
@@ -1474,22 +1465,22 @@ function toggleStaticFields(){
 }
 function saveWiFi(){
     if(!isStaEnabled()) {
-        toast('Enable WiFi Station Mode first to save credentials', false);
+        toast(tr('wifi_en_first'), false);
         return;
     }
     const ssidEl = document.getElementById('ssid');
-    if(!ssidEl){ toast('SSID field not found', false); return; }
+    if(!ssidEl){ toast(tr('error'), false); return; }
     const ssid = ssidEl.value.trim();
-    if(!ssid){ toast('SSID required', false); return; }
+    if(!ssid){ toast(tr('wifi_ssid_req'), false); return; }
     try {
-        if(new TextEncoder().encode(ssid).length > 31){ toast('SSID must be 31 bytes or less', false); return; }
+        if(new TextEncoder().encode(ssid).length > 31){ toast(tr('wifi_ssid_len'), false); return; }
     } catch(e) {
-        if(ssid.length > 31){ toast('SSID must be 31 characters or less', false); return; }
+        if(ssid.length > 31){ toast(tr('wifi_ssid_len'), false); return; }
     }
     const btn = document.querySelector('.bsave');
     if(!btn || btn.disabled) return;
     btn.disabled = true;
-    btn.textContent = 'Saving...';
+    btn.textContent = tr('saving');
     const body = {ssid: ssid};
     const pwEl = document.getElementById('pw');
     const pwVal = pwEl ? pwEl.value : '';
@@ -1504,8 +1495,8 @@ function saveWiFi(){
         body.dns      = (document.getElementById('dns')      || {}).value || '';
         if (!body.staticIp.trim() || !body.gateway.trim()) {
             btn.disabled = false;
-            btn.innerHTML = '&#x1F4BE; Save &amp; Connect';
-            toast('Static IP and Gateway are required', false);
+            btn.textContent = '\uD83D\uDCBE ' + tr('wifi_save');
+            toast(tr('wifi_ip_req'), false);
             return;
         }
     }
@@ -1521,25 +1512,25 @@ function saveWiFi(){
         return r.json();
     }).then(d=>{
         btn.disabled = false;
-        btn.innerHTML = '&#x1F4BE; Save &amp; Connect';
+        btn.textContent = '\uD83D\uDCBE ' + tr('wifi_save');
         if(!d || typeof d !== 'object' || Array.isArray(d)){
-            toast('Error: invalid response', false);
+            toast(tr('error'), false);
             return;
         }
         if(d.success){
             if(ssidChanged){
-                toast('Credentials saved! Reconnecting...');
+                toast(tr('wifi_reconn'));
                 setTimeout(()=>{ window.location.href='/'; }, 3000);
             } else {
-                toast('Settings saved.');
+                toast(tr('wifi_saved'));
             }
         } else {
-            toast('Failed: '+(d.error||'Unknown'), false);
+            toast(tr('failed') + ': ' + (d.error||''), false);
         }
     }).catch((e)=>{
         btn.disabled = false;
-        btn.innerHTML = '&#x1F4BE; Save &amp; Connect';
-        toast('Error: '+((e && e.error) || 'request failed'), false);
+        btn.textContent = '\uD83D\uDCBE ' + tr('wifi_save');
+        toast(tr('error') + ': ' + ((e && e.error) || ''), false);
     });
 }
 loadWiFiStatus();
@@ -1551,7 +1542,7 @@ loadWiFiStatus();
 const char ntp_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Time</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -1560,40 +1551,40 @@ const char ntp_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/ap">AP</a>
 <a href="/gpio">GPIO</a>
 <a href="/rename">Rename</a><a href="/sensors">Sensors</a><a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">Time &amp; NTP Settings</p>
+<p class="ptitle" data-i18n="ntp_title">Time &amp; NTP Settings</p>
 <div class="card fcrd">
 <div id="timeStatus" class="alert ai" style="display:none;margin-bottom:12px"></div>
 <div class="fg">
-<label>Timezone</label>
+<label data-i18n="ntp_tz">Timezone</label>
 <select id="tz">
-<option value="">Loading&hellip;</option>
+<option value="" data-i18n="loading">Loading&hellip;</option>
 </select>
-<small id="tzInfo">Auto-DST handled by firmware. Transitions detected within 5 seconds.</small>
+<small id="tzInfo" data-i18n="ntp_dst_auto">Auto-DST handled by firmware. Transitions detected within 5 seconds.</small>
 </div>
 <div class="fg">
-<label>Manual GMT Offset (seconds)</label>
+<label data-i18n="ntp_gmt">Manual GMT Offset (seconds)</label>
 <input type="number" id="gmt" readonly style="background:#ECEFF1;color:#607D8B">
-<small>Read-only when a named timezone is selected. Select &quot;Manual Offset (custom GMT)&quot; and enter manual offset to override.</small>
+<small data-i18n="ntp_gmt_h">Read-only when a named timezone is selected. Select &quot;Manual Offset (custom GMT)&quot; and enter manual offset to override.</small>
 </div>
 <div class="fg">
-<label>NTP Server</label>
+<label data-i18n="ntp_srv">NTP Server</label>
 <input type="text" id="srv" placeholder="time.google.com" required>
-<small>Fallbacks: time.google.com &rarr; time.windows.com &rarr; time.cloudflare.com &rarr; time.facebook.com</small>
+<small data-i18n="ntp_fb">Fallbacks: time.google.com &rarr; time.windows.com &rarr; time.cloudflare.com &rarr; time.facebook.com</small>
 </div>
-<div class="fg"><label>Auto Sync (hours, 1&ndash;24)</label><input type="number" id="shi" min="1" max="24" value="1"></div>
+<div class="fg"><label data-i18n="ntp_int">Auto Sync (hours, 1&ndash;24)</label><input type="number" id="shi" min="1" max="24" value="1"></div>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:stretch">
-<button class="btn bsave" style="flex:1;min-width:140px;margin-top:0;height:40px;padding:0 12px;background:#1565C0;color:#fff;border-radius:6px;font-size:13px;font-weight:600" onclick="save()">&#x1F4BE; Save Settings</button>
-<button class="btn bsync" id="sbtn" style="flex:1;min-width:120px;margin-top:0;height:40px;padding:0 12px;background:#1565C0;color:#fff;border-radius:6px;font-size:13px;font-weight:600;white-space:nowrap" onclick="sync()">&#x1F504; Sync NTP</button>
-<button class="btn bwarn" id="bsbtn" style="flex:1;min-width:130px;margin-top:0;height:40px;padding:0 12px;background:#1565C0;color:#fff;border-radius:6px;font-size:13px;font-weight:600;white-space:nowrap" onclick="syncFromBrowser()">&#x1F310; Sync Browser</button>
+<button class="btn bsave" style="flex:1;min-width:140px;margin-top:0;height:40px;padding:0 12px;background:#1565C0;color:#fff;border-radius:6px;font-size:13px;font-weight:600" onclick="save()">&#x1F4BE; <span data-i18n="ntp_save">Save Settings</span></button>
+<button class="btn bsync" id="sbtn" style="flex:1;min-width:120px;margin-top:0;height:40px;padding:0 12px;background:#1565C0;color:#fff;border-radius:6px;font-size:13px;font-weight:600;white-space:nowrap" onclick="sync()">&#x1F504; <span data-i18n="ntp_sync">Sync NTP</span></button>
+<button class="btn bwarn" id="bsbtn" style="flex:1;min-width:130px;margin-top:0;height:40px;padding:0 12px;background:#1565C0;color:#fff;border-radius:6px;font-size:13px;font-weight:600;white-space:nowrap" onclick="syncFromBrowser()">&#x1F310; <span data-i18n="ntp_bsync">Sync Browser</span></button>
 </div>
-<small style="display:block;margin-top:12px;color:#90A4AE">Use <strong>Sync Browser</strong> when NTP servers are unreachable. <strong>NTP</strong> will automatically override browser time when available. <strong>DS3231 RTC Module</strong> is the primary time authority and maintains time across power cycles.</small>
+<small style="display:block;margin-top:12px;color:#90A4AE" data-i18n="ntp_foot">Use Sync Browser when NTP servers are unreachable. NTP will automatically override browser time when available. DS3231 RTC Module is the primary time authority and maintains time across power cycles.</small>
 </div>
 </main>
 <div id="toast"></div>
@@ -1611,61 +1602,40 @@ function updateTimeStatus(d){
   let icon='',msg='',cls='ai';
   const auth = (typeof d.authority === 'string' && d.authority) ? d.authority : d.timeSource;
   const isStale = (d.authorityStale === true);
+  const srcL = tr('ts_src');
   if(auth==='ntp'){
-    if(isStale){
-      icon='&#x26A0;&#xFE0F;';
-      msg='Time source: <strong>NTP Server</strong> — Stale, awaiting resync';
-      cls='aw';
-    }else{
-      icon='&#x2705;';msg='Time source: <strong>NTP Server</strong> — High Accuracy';
-      cls='ai';
-    }
+    icon=isStale?'&#x26A0;&#xFE0F;':'&#x2705;';
+    msg=srcL+' <strong>'+tr('ts_ntp')+'</strong> \u2014 '+tr(isStale?'ts_stale':'ts_hi');
+    cls=isStale?'aw':'ai';
   }else if(auth==='browser'){
-    icon='&#x1F310;';msg='Time source: <strong>Browser Sync</strong> — Moderate Accuracy';
-    cls='aw';
+    icon='&#x1F310;';msg=srcL+' <strong>'+tr('ts_br')+'</strong> \u2014 '+tr('ts_mod');cls='aw';
   }else if(auth==='ds3231'){
-    icon='&#x1F4BF;';msg='Time source: <strong>DS3231 Real Time Clock</strong> — High Accuracy';
-    cls='ai';
+    icon='&#x1F4BF;';msg=srcL+' <strong>'+tr('ts_ds')+'</strong> \u2014 '+tr('ts_hi');cls='ai';
   }else if(auth==='internal_rtc'){
-    icon='&#x1F4BF;';msg='Time source: <strong>Internal RTC (NVS)</strong> — Moderate Accuracy';
-    cls='aw';
+    icon='&#x1F4BF;';msg=srcL+' <strong>'+tr('ts_in')+'</strong> \u2014 '+tr('ts_mod');cls='aw';
   }else if(auth==='rtc'){
-    if(d.rtcPresent){
-      icon='&#x1F4BF;';msg='Time source: <strong>DS3231 Real Time Clock</strong> — High Accuracy';
-      cls='ai';
-    }else{
-      icon='&#x1F4BF;';msg='Time source: <strong>Internal RTC (NVS)</strong> — Moderate Accuracy';
-      cls='aw';
-    }
+    icon='&#x1F4BF;';
+    msg=srcL+' <strong>'+tr(d.rtcPresent?'ts_ds':'ts_in')+'</strong> \u2014 '+tr(d.rtcPresent?'ts_hi':'ts_mod');
+    cls=d.rtcPresent?'ai':'aw';
   }else{
-    icon='&#x26A0;&#xFE0F;';msg='Time source: <strong>None</strong> — Please sync time';
-    cls='aw';
+    icon='&#x26A0;&#xFE0F;';msg=srcL+' <strong>'+tr('ts_none')+'</strong> \u2014 '+tr('ts_none_m');cls='aw';
   }
   let rtcInfo = '';
   if(d.rtcPresent){
-    rtcInfo = '<br><small>✅ DS3231 RTC detected on GPIO1/2';
+    rtcInfo = '<br><small>\u2705 ' + tr('ts_rtc_ok');
     if(d.rtcSynced){
       const age = (typeof d.rtcSyncAge === 'number') ? d.rtcSyncAge : -1;
-      if(age < 0 || age === 4294967295){
-        rtcInfo += ' | Last sync: Never';
-      } else {
-        rtcInfo += ' | Last sync: ' + age + 's ago';
-      }
+      rtcInfo += ' | ' + tr('ts_last') + ' ' + ((age < 0 || age === 4294967295) ? tr('ts_never') : tr('ts_s_ago', age));
     }
     rtcInfo += '</small>';
   } else {
-    rtcInfo = '<br><small>⚠️ DS3231 RTC not detected</small>';
+    rtcInfo = '<br><small>\u26A0\uFE0F ' + tr('ts_rtc_no') + '</small>';
   }
   let dstInfo = '';
   if(d.tzName){
     const tzSafe = String(d.tzName).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    dstInfo = '<br><small>🌍 Timezone: <strong>' + tzSafe + '</strong>';
-    if(d.dstActive){
-      dstInfo += ' — <span style="color:#E65100;font-weight:700">DST ACTIVE</span>';
-    } else {
-      dstInfo += ' — Standard Time';
-    }
-    dstInfo += '</small>';
+    dstInfo = '<br><small>\uD83C\uDF0D ' + tr('ts_tz') + ' <strong>' + tzSafe + '</strong> \u2014 ' +
+      (d.dstActive ? '<span style="color:#E65100;font-weight:700">' + tr('ts_dst_on') + '</span>' : tr('ts_dst_off')) + '</small>';
   }
   s.innerHTML=icon+' '+msg+rtcInfo+dstInfo;
   s.className='alert '+cls;
@@ -1686,7 +1656,7 @@ function loadTZ(){
     });
     const manualOpt = document.createElement('option');
     manualOpt.value = 'Manual';
-    manualOpt.textContent = 'Manual Offset (custom GMT)';
+    manualOpt.textContent = tr('ntp_man_opt');
     sel.appendChild(manualOpt);
     fetch('/api/ntp').then(r=>r.json()).then(cfg=>{
       if (cfg.tzName && cfg.tzName !== 'Manual' && !tzList.some(z => z.name === cfg.tzName)) {
@@ -1718,11 +1688,9 @@ function updateTzInfo(cfg){
   const info = document.getElementById('tzInfo');
   if(cfg.tzAutoDst){
     const dstH = (typeof cfg.dstOffset === 'number') ? (cfg.dstOffset/3600) : 0;
-    info.textContent = 'Auto-DST enabled. Current DST: ' +
-      (cfg.dstActive ? 'ACTIVE (+' + dstH + 'h)' : 'inactive') +
-      '. Transitions detected within 5 seconds.';
+    info.textContent = tr('ntp_dst_auto', cfg.dstActive ? tr('ntp_dst_act', dstH) : tr('ntp_dst_inact'));
   } else {
-    info.textContent = 'Manual offset mode. DST not applied automatically.';
+    info.textContent = tr('ntp_man_info0');
   }
   const gmtEl = document.getElementById('gmt');
   if(gmtEl && typeof cfg.gmtOffset === 'number') gmtEl.value = cfg.gmtOffset;
@@ -1739,24 +1707,21 @@ function toggleGmtField(){
   gmtEl.style.background = isManual ? '#fff' : '#ECEFF1';
   gmtEl.style.color = isManual ? '#1A1A2E' : '#607D8B';
   if(isManual && info){
-    info.textContent = 'Manual offset mode. Enter GMT offset in seconds (e.g. 20700 = UTC+5:45). DST not applied automatically.';
+    info.textContent = tr('ntp_man_info');
   }
 }
 function save(){
   const h=parseInt(document.getElementById('shi').value);
-  if(isNaN(h)||h<1||h>24){toast('Sync interval must be 1\u201324 h',false);return;}
+  if(isNaN(h)||h<1||h>24){toast(tr('ntp_int_err'),false);return;}
   const srvVal = document.getElementById('srv').value.trim();
-  if(srvVal.length === 0){toast('NTP server cannot be empty', false); return;}
-  if(srvVal.length >= 48){toast('NTP server must be 47 characters or less', false); return;}
-  const body = {
-    ntpServer: srvVal,
-    syncHours: h
-  };
+  if(srvVal.length === 0){toast(tr('ntp_srv_empty'), false); return;}
+  if(srvVal.length >= 48){toast(tr('ntp_srv_len'), false); return;}
+  const body = { ntpServer: srvVal, syncHours: h };
   const tzVal = document.getElementById('tz').value;
   if(tzVal === 'Manual' || tzVal === ''){
     const gmtVal = parseInt(document.getElementById('gmt').value);
     if(isNaN(gmtVal) || gmtVal < -50400 || gmtVal > 50400){
-      toast('GMT offset must be between -50400 and 50400 seconds', false);
+      toast(tr('ntp_gmt_rng'), false);
       return;
     }
     body.gmtOffset = gmtVal;
@@ -1766,26 +1731,26 @@ function save(){
   fetch('/api/ntp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
     .then(r=>r.json()).then(d=>{
       if(d.success){
-        toast('NTP settings saved!');
+        toast(tr('ntp_saved'));
         loadTZ();
         tick();
       } else {
-        toast('Failed: '+d.error,false);
+        toast(tr('failed') + ': ' + d.error, false);
       }
-    }).catch(()=>toast('Error',false));
+    }).catch(()=>toast(tr('error'),false));
 }
 function sync(){
   const b=document.getElementById('sbtn');
-  b.disabled=true;b.textContent='Syncing\u2026';
+  b.disabled=true;b.textContent=tr('ntp_syncing');
   const preAge = lastNtpSyncAge;
   const startTs = Date.now();
   fetch('/api/ntp/sync',{method:'POST'}).then(r=>r.json()).then(d=>{
     if(!d.success){
-      b.disabled=false;b.innerHTML='&#x1F504; Sync NTP';
-      toast('Sync failed \u2014 ' + (d.error || 'check WiFi/NTP'), false);
+      b.disabled=false;b.textContent='\uD83D\uDD04 '+tr('ntp_sync');
+      toast(tr('ntp_sync_fail'), false);
       return;
     }
-    toast('NTP sync initiated\u2026');
+    toast(tr('ntp_syncing'));
     let attempts = 0;
     const poll = setInterval(()=>{
       attempts++;
@@ -1797,25 +1762,25 @@ function sync(){
         const isNewer = (preAgeSafe < 0) || (age >= 0 && age < preAgeSafe);
         if(isFresh && isNewer){
           clearInterval(poll);
-          b.disabled=false;b.innerHTML='&#x1F504; Sync NTP';
-          toast('Time synced via NTP!');
+          b.disabled=false;b.textContent='\uD83D\uDD04 '+tr('ntp_sync');
+          toast(tr('ntp_synced'));
           tick();
         } else if(attempts >= 20 || (Date.now() - startTs) > 35000){
           clearInterval(poll);
-          b.disabled=false;b.innerHTML='&#x1F504; Sync NTP';
-          toast('NTP sync did not complete \u2014 check network', false);
+          b.disabled=false;b.textContent='\uD83D\uDD04 '+tr('ntp_sync');
+          toast(tr('ntp_sync_to'), false);
         }
       }).catch(()=>{});
     }, 1000);
   }).catch(()=>{
-    b.disabled=false;b.innerHTML='&#x1F504; Sync NTP';
-    toast('Error',false);
+    b.disabled=false;b.textContent='\uD83D\uDD04 '+tr('ntp_sync');
+    toast(tr('error'),false);
   });
 }
 function syncFromBrowser(){
   const b=document.getElementById('bsbtn');
   b.disabled=true;
-  b.textContent='Syncing from browser\u2026';
+  b.textContent=tr('ntp_bsyncing');
   const utcEpoch = Math.floor(Date.now() / 1000);
   fetch('/api/time/browser-sync', {
     method: 'POST',
@@ -1825,27 +1790,27 @@ function syncFromBrowser(){
   .then(r => r.json())
   .then(d => {
     b.disabled = false;
-    b.innerHTML = '&#x1F310; Sync Browser';
+    b.textContent = '\uD83C\uDF10 ' + tr('ntp_bsync');
     if (d.success) {
       const clkEl = document.getElementById('clk');
       const dateEl = document.getElementById('date');
       const safeTime = (typeof d.local_time === 'string' && d.local_time) ? d.local_time : '--:--:--';
-      const safeDate = (typeof d.local_date === 'string' && d.local_date) ? d.local_date : '--/--/----';
+      const safeDate = (typeof d.local_date === 'string' && d.local_date) ? d.local_date : '--.--.----';
       const safeWday = (typeof d.weekday === 'string' && d.weekday) ? d.weekday : '';
       if(clkEl) clkEl.textContent = safeTime;
       if(dateEl) dateEl.textContent = (safeWday ? safeWday + ' ' : '') + safeDate;
-      let msg = 'Time synced from browser! Local time: ' + safeTime + (safeDate !== '--/--/----' ? ' ' + safeDate : '');
-      if(d.rtc_synced) msg += ' | DS3231 updated';
+      let msg = tr('ntp_bs_ok', safeTime + (safeDate !== '--.--.----' ? ' ' + safeDate : ''));
+      if(d.rtc_synced) msg += ' | ' + tr('ntp_ds_upd');
       toast(msg);
       tick();
     } else {
-      toast('Sync failed: ' + (d.error || 'Unknown error'), false);
+      toast(tr('ntp_bs_fail') + ': ' + (d.error || ''), false);
     }
   })
   .catch(() => {
     b.disabled = false;
-    b.innerHTML = '&#x1F310; Sync Browser';
-    toast('Error syncing time from browser', false);
+    b.textContent = '\uD83C\uDF10 ' + tr('ntp_bsync');
+    toast(tr('ntp_bs_err'), false);
   });
 }
 loadTZ();
@@ -1857,7 +1822,7 @@ loadTZ();
 const char ap_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AP</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -1866,45 +1831,45 @@ const char ap_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/ap" class="cur">AP</a>
 <a href="/gpio">GPIO</a>
 <a href="/rename">Rename</a><a href="/sensors">Sensors</a><a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">Access Point Settings</p>
+<p class="ptitle" data-i18n="ap_title">Access Point Settings</p>
 <div class="card fcrd">
 <form onsubmit="return false" autocomplete="off">
-<div class="alert aw">&#x26A0;&#xFE0F; Changing SSID, Password, Channel or Visibility will restart the AP and disconnect all clients. Reconnect to the new SSID afterward.</div>
+<div class="alert aw">&#x26A0;&#xFE0F; <span data-i18n="ap_warn">Changing SSID, Password, Channel or Visibility will restart the AP and disconnect all clients. Reconnect to the new SSID afterward.</span></div>
 <div style="background:#E3F2FD;padding:10px 12px;border-radius:6px;border-left:3px solid #1565C0;font-size:12px;color:#0D47A1;margin-bottom:12px;line-height:1.7">
-<strong>Factory Default Credentials</strong> (restored after Factory Reset):<br>
-AP SSID: <code style="background:#fff;padding:1px 5px;border-radius:3px;font-family:monospace">ESP32S3_16CH_Timer_Switch</code><br>
-AP Password: <code style="background:#fff;padding:1px 5px;border-radius:3px;font-family:monospace">12345678</code><br>
-<small style="color:#1565C0">Forgot your current password? Factory reset (System page, or hold BOOT 5s) restores these.</small>
+<strong data-i18n="ap_def">Factory Default Credentials</strong> <span data-i18n="ap_def_r">(restored after Factory Reset):</span><br>
+<span data-i18n="ap_ssid">AP SSID</span>: <code style="background:#fff;padding:1px 5px;border-radius:3px;font-family:monospace">ESP32S3_16CH_Timer_Switch</code><br>
+<span data-i18n="ap_pw">AP Password</span>: <code style="background:#fff;padding:1px 5px;border-radius:3px;font-family:monospace">12345678</code><br>
+<small style="color:#1565C0" data-i18n="ap_def_h">Factory reset on the System page restores these.</small>
 </div>
-<div class="fg"><label>AP SSID</label><input type="text" id="ssid" maxlength="31" required></div>
-<div class="fg"><label>AP Password</label><input type="password" id="pw" minlength="8" maxlength="31" placeholder="Leave blank to keep current password"></div>
-<div class="fg" style="margin-top:-6px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:13px;font-weight:500;color:#1A1A2E"><input type="checkbox" id="clearPw" style="width:auto;margin:0"> Remove password (make AP open)</label></div>
-<div class="fg">
-<label>Channel (1&ndash;13)</label>
+<div class="fg"><label data-i18n="ap_ssid">AP <label data-i18n="ap_ch">Channel (1&ndash;13)</label>
 <select id="ch">
 <option value="1">1</option><option value="2">2</option><option value="3">3</option>
-<option value="4">4</option><option value="5">5</option><option value="6">6 (default)</option>
+<option value="4">4</option><option value="5">5</option><option value="6" data-i18n="ap_ch_def">6 (default)</option>
 <option value="7">7</option><option value="8">8</option><option value="9">9</option>
 <option value="10">10</option><option value="11">11</option><option value="12">12</option>
 <option value="13">13</option>
 </select>
-<small>Lower interference: pick a channel not used by nearby networks.</small>
+<small data-i18n="ap_ch_h">Lower interference: pick a channel not used by nearby networks.</small>
 </div>
 <div class="fg">
-<label>SSID Visibility</label>
+<label data-i18n="ap_vis">SSID Visibility</label>
 <select id="hidden">
-<option value="0">Visible (broadcast SSID)</option>
-<option value="1">Hidden (do not broadcast)</option>
+<option value="0" data-i18n="ap_vis_0">Visible (broadcast SSID)</option>
+<option value="1" data-i18n="ap_vis_1">Hidden (do not broadcast)</option>
 </select>
 </div>
-<button type="button" class="btn bsave" onclick="save()" id="apSaveBtn">&#x1F4BE; Save Settings</button>
+<button type="button" class="btn bsave" onclick="save()" id="apSaveBtn">&#x1F4BE; <span data-i18n="ap_save">Save Settings</span></button>SSID</label><input type="text" id="ssid" maxlength="31" required></div>
+<div class="fg"><label data-i18n="ap_pw">AP Password</label><input type="password" id="pw" minlength="8" maxlength="31" placeholder="Leave blank to keep current password" data-i18n-ph="ap_pw_ph"></div>
+<div class="fg" style="margin-top:-6px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:13px;font-weight:500;color:#1A1A2E"><input type="checkbox" id="clearPw" style="width:auto;margin:0"> <span data-i18n="ap_rm_pw">Remove password (make AP open)</span></label></div>
+<div class="fg">
+
 </form>
 </div>
 </main>
@@ -1984,7 +1949,7 @@ fetchWithTimeout('/api/ap', {}, 8000).then(r=>{
   if(pwEl) pwEl.addEventListener('input', function(){ if(this.value.length > 0 && clearEl) clearEl.checked = false; });
   if(clearEl) clearEl.addEventListener('change', function(){ if(this.checked && pwEl) pwEl.value = ''; });
 }).catch(()=>{
-  toast('Could not load AP settings \u2014 check connection', false);
+  toast(tr('t_load_err'), false);
 });
 
 function save(){
@@ -1994,10 +1959,10 @@ function save(){
   const ssidEl = document.getElementById('ssid');
   if(!ssidEl){ toast('SSID field not found', false); return; }
   const ssid = (ssidEl.value || '').trim();
-  if(!ssid){ toast('SSID cannot be empty', false); return; }
-  if(ssid.length > 31){ toast('SSID must be 31 characters or less', false); return; }
+  if(!ssid){ toast(tr('ap_ssid_e'), false); return; }
+  if(ssid.length > 31){ toast(tr('ap_ssid_l'), false); return; }
   try {
-    if(new TextEncoder().encode(ssid).length > 31){ toast('SSID too long (max 31 bytes)', false); return; }
+    if(new TextEncoder().encode(ssid).length > 31){ toast(tr('ap_ssid_l'), false); return; }
   } catch(e) {}
 
   const pwEl = document.getElementById('pw');
@@ -2009,15 +1974,15 @@ function save(){
   try { pwBytes = new TextEncoder().encode(pw).length; } catch(e) {}
 
   if(!shouldClear && pw.length > 0 && pw.length < 8){
-    toast('Password must be 8+ characters or blank', false);
+    toast(tr('ap_pw_8'), false);
     return;
   }
   if(pwBytes > 31){
-    toast('Password must be 31 bytes or less', false);
+    toast(tr('ap_pw_l'), false);
     return;
   }
   if(shouldClear && pw.length > 0){
-    toast('Uncheck "Remove password" or clear the password field', false);
+    toast(tr('ap_pw_clr'), false);
     return;
   }
 
@@ -2036,7 +2001,7 @@ function save(){
   }
 
   savingAP = true;
-  if(btn){ btn.disabled = true; btn.textContent = 'Saving...'; }
+  if(btn){ btn.disabled = true; btn.textContent = tr('saving'); }
 
   let controller;
   let timeoutId;
@@ -2073,41 +2038,30 @@ function save(){
     if(d.success){
       if(d.restarted){
         if(tickIntervalId !== null){ clearInterval(tickIntervalId); tickIntervalId = null; }
-        toast('AP restarted \u2014 reconnect to new network', false);
+        toast(tr('ap_restarted'), false);
         document.body.innerHTML = '<div style="text-align:center;padding:60px 20px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#EEF2F7;min-height:100vh;box-sizing:border-box">'
           + '<div style="background:#fff;max-width:420px;margin:0 auto;border-radius:12px;padding:32px 24px;box-shadow:0 4px 20px rgba(0,0,0,.1)">'
-          + '<h2 style="color:#1565C0;margin:0 0 16px;font-size:20px">\u2705 AP Settings Saved</h2>'
-          + '<p style="font-size:15px;color:#37474F;margin:0 0 20px">The Access Point has been restarted.</p>'
-          + '<p style="font-size:14px;color:#607D8B;margin:0 0 8px">Reconnect to:</p>'
+          + '<h2 style="color:#1565C0;margin:0 0 16px;font-size:20px">\u2705 ' + escapeHtml(tr('ap_r1')) + '</h2>'
+          + '<p style="font-size:15px;color:#37474F;margin:0 0 20px">' + escapeHtml(tr('ap_r2')) + '</p>'
+          + '<p style="font-size:14px;color:#607D8B;margin:0 0 8px">' + escapeHtml(tr('ap_r3')) + '</p>'
           + '<p style="font-size:18px;font-weight:700;color:#1565C0;margin:0 0 20px;word-break:break-word">' + escapeHtml(ssid) + '</p>'
-          + '<p style="font-size:14px;color:#607D8B;margin:0 0 8px">Then open:</p>'
+          + '<p style="font-size:14px;color:#607D8B;margin:0 0 8px">' + escapeHtml(tr('ap_r4')) + '</p>'
           + '<p style="font-size:16px;font-weight:700;margin:0"><a href="http://192.168.4.1/" style="color:#1565C0;text-decoration:none">192.168.4.1</a></p>'
           + '</div></div>';
       } else {
-        toast('Settings saved!');
-        if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save Settings'; }
+        toast(tr('saved'));
+        if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ap_save'); }
       }
     } else {
-      toast('Failed: ' + (d.error || 'Unknown error'), false);
-      if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save Settings'; }
+      toast(tr('failed') + ': ' + (d.error || ''), false);
+      if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ap_save'); }
     }
   })
   .catch((e) => {
     if(timeoutId !== undefined) clearTimeout(timeoutId);
     savingAP = false;
-    if(e && e.name === 'AbortError'){
-      toast('Request timed out \u2014 AP may have restarted. Check your network.', false);
-    } else if(e && (e.error || e.message)){
-      const msg = e.error || e.message || 'request failed';
-      if(typeof msg === 'string' && (msg.indexOf('Failed to fetch') >= 0 || msg.indexOf('NetworkError') >= 0)){
-        toast('Network error \u2014 AP may have restarted. Check your network.', false);
-      } else {
-        toast('Error: ' + msg, false);
-      }
-    } else {
-      toast('Error: request failed \u2014 AP may have restarted.', false);
-    }
-    if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save Settings'; }
+    toast(tr('ap_restarted') + (e && e.error ? ' (' + e.error + ')' : ''), false);
+    if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ap_save'); }
   });
 }
 </script></body></html>)raw";
@@ -2118,7 +2072,7 @@ function save(){
 const char gpio_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GPIO</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -2127,36 +2081,36 @@ const char gpio_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/ap">AP</a>
 <a href="/gpio" class="cur">GPIO</a>
 <a href="/rename">Rename</a><a href="/sensors">Sensors</a><a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">GPIO Pin Configuration</p>
+<p class="ptitle" data-i18n="gpio_title">GPIO Pin Configuration</p>
 
 <div class="card fcrd">
-<div class="alert ai">Configure which GPIO pins control your relays and set active level. Changes take effect immediately.</div>
+<div class="alert ai" data-i18n="gpio_info">Configure which GPIO pins control your relays and set active level. Changes take effect immediately.</div>
 
 <div class="fg">
-<label>Global Active Level Mode</label>
+<label data-i18n="gpio_mode">Global Active Level Mode</label>
 <select id="globalMode" onchange="saveGlobalMode()">
-<option value="0">Per-Relay Configuration (Individual)</option>
-<option value="1">Global: All Relays Active LOW</option>
-<option value="2">Global: All Relays Active HIGH</option>
+<option value="0" data-i18n="gpio_m0">Per-Relay Configuration (Individual)</option>
+<option value="1" data-i18n="gpio_m1">Global: All Relays Active LOW</option>
+<option value="2" data-i18n="gpio_m2">Global: All Relays Active HIGH</option>
 </select>
-<small>Global mode overrides individual relay active level settings. Active LOW means relay activates when pin is LOW. Active HIGH means relay activates when pin is HIGH.</small>
+<small data-i18n="gpio_mode_h">Global mode overrides individual relay active level settings. Active LOW means relay activates when pin is LOW. Active HIGH means relay activates when pin is HIGH.</small>
 </div>
 
 <div id="pinList">
-<h3 style="margin-bottom:10px">Configured Relays (<span id="relayCount">0</span>)</h3>
-<label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;font-weight:600;color:#607D8B;cursor:pointer"><input type="checkbox" id="showHiddenRelays" onchange="if(gpioData)renderGPIOPins(gpioData)" style="width:auto"> Show hidden relays</label>
+<h3 style="margin-bottom:10px"><span data-i18n="gpio_relays">Active Relays (MCP1 @ 0x21)</span><span id="relayCount" hidden></span></h3>
+<label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;font-weight:600;color:#607D8B;cursor:pointer"><input type="checkbox" id="showHiddenRelays" onchange="if(gpioData)renderGPIOPins(gpioData)" style="width:auto"> <span data-i18n="gpio_show_hid">Show hidden relays</span></label>
 <div id="pins"></div>
 </div>
 
 <hr>
-<h3 style="margin-bottom:10px">Override Buttons (MCP1 @ 0x20)</h3>
+<h3 style="margin-bottom:10px" data-i18n="gpio_btns">Active Buttons (MCP2 @ 0x20)</h3>
 <div id="btnInfo"></div>
 
 </div>
@@ -2169,7 +2123,7 @@ setInterval(tick,1000);tick();
 // change gpio
 const DEFAULT_PINS = [100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115];
 function escapeHtml(text){const d=document.createElement('div');d.textContent=String(text==null?'':text);return d.innerHTML;}
-function pinLabel(p){if(p>=100){const i=p-100;return 'MCP2 '+(i<8?'A':'B')+(i&7);}return 'GPIO '+p;}
+function pinLabel(p){if(p>=100){const i=p-100;return 'MCP1 '+(i<8?'A':'B')+(i&7);}return 'GPIO '+p;}
 let gpioData = null;
 function saveGlobalMode() {
     const mode = parseInt(document.getElementById('globalMode').value);
@@ -2179,24 +2133,24 @@ function saveGlobalMode() {
         body: JSON.stringify({mode: mode})
     }).then(r=>r.json()).then(d=>{
         if(d.success) {
-            toast('Global active mode updated!');
+            toast(tr('gpio_mode_ok'));
             loadGPIO(); 
         } else {
-            toast('Failed: '+d.error, false);
+            toast(tr('failed') + ': ' + d.error, false);
         }
-    }).catch(()=>toast('Error', false));
+    }).catch(()=>toast(tr('error'), false));
 }
 
 function renderGPIOPins(d) {
     const globalMode = parseInt(document.getElementById('globalMode').value);
     const isGlobalMode = (globalMode === 1 || globalMode === 2);
-    const globalModeText = (globalMode === 1) ? 'GLOBAL ACTIVE LOW' : (globalMode === 2) ? 'GLOBAL ACTIVE HIGH' : null;
+    const globalModeText = (globalMode === 1) ? tr('gpio_m1') : (globalMode === 2) ? tr('gpio_m2') : null;
     
     let pinsHtml = '';
     if(isGlobalMode) {
         pinsHtml = `<div style="background:#FFF3E0;padding:10px;border-radius:7px;margin-bottom:12px;border-left:4px solid #F9A825">
-            <strong style="color:#E65100">⚠️ Global Mode Active:</strong> ${globalModeText}<br>
-            <small style="color:#BF360C">Individual active level settings are currently overridden. Switch to "Per-Relay Configuration" to use individual settings.</small>
+            <strong style="color:#E65100">\u26A0\uFE0F ${escapeHtml(tr('gpio_glob_w'))}</strong> ${escapeHtml(globalModeText)}<br>
+            <small style="color:#BF360C">${escapeHtml(tr('gpio_glob_h'))}</small>
         </div>`;
     }
     
@@ -2206,24 +2160,23 @@ function renderGPIOPins(d) {
         const isHidden = (d.hidden && d.hidden[i]) ? true : false;
         if(isHidden && !showHidden) continue;
         const dimStyle = isHidden ? 'opacity:0.4;' : '';
-        const hideBtnLabel = isHidden ? 'Show' : 'Hide';
+        const hideBtnLabel = escapeHtml(tr(isHidden ? 'show' : 'hide'));
         const hideBtnClass = isHidden ? 'bon-b' : 'boff-b';
-        const displayName = escapeHtml((d.names && d.names[i]) ? d.names[i] : ('Relay ' + (i+1)));
+        const displayName = escapeHtml((d.names && d.names[i]) ? d.names[i] : tr('relay_n', i+1));
         pinsHtml += `<div style="display:flex;align-items:center;gap:10px;padding:10px;border:1px solid #E3E8EF;border-radius:7px;margin-bottom:6px;background:#FAFAFA">
             <span style="font-weight:700;min-width:60px;${dimStyle}">${displayName}</span>
             <span style="flex:1;${dimStyle}"><strong>${pinLabel(d.pins[i])}</strong></span>
-            <span style="flex:1;font-size:12px;${dimStyle}">Active: <strong>${activeLow ? 'LOW' : 'HIGH'}</strong></span>
+            <span style="flex:1;font-size:12px;${dimStyle}">${escapeHtml(tr('gpio_act'))} <strong>${activeLow ? 'LOW' : 'HIGH'}</strong></span>
             <button class="btn ${activeLow ? 'bon-b' : 'boff-b'}" 
                 onclick="toggleActiveLow(${i})" 
                 style="padding:5px 10px;font-size:11px" 
-                title="Toggle active level"
                 ${isGlobalMode ? 'disabled' : ''}>
-                ${activeLow ? 'Set HIGH' : 'Set LOW'}
+                ${escapeHtml(tr(activeLow ? 'gpio_set_hi' : 'gpio_set_lo'))}
             </button>
-            <button class="btn ${hideBtnClass}" onclick="toggleHide(${i})" style="padding:5px 10px;font-size:11px" title="${isHidden ? 'Show' : 'Hide'} this relay">${hideBtnLabel}</button>
+            <button class="btn ${hideBtnClass}" onclick="toggleHide(${i})" style="padding:5px 10px;font-size:11px" title="${escapeHtml(tr(isHidden ? 'gpio_show_r' : 'gpio_hide_r'))}">${hideBtnLabel}</button>
         </div>`;
     }
-    if(d.count === 0) pinsHtml += '<div style="color:#90A4AE;text-align:center;padding:20px">No relays configured.</div>';
+    if(d.count === 0) pinsHtml += '<div style="color:#90A4AE;text-align:center;padding:20px">' + escapeHtml(tr('gpio_none')) + '</div>';
     document.getElementById('pins').innerHTML = pinsHtml;
 
     renderButtonInfo(d);
@@ -2231,22 +2184,21 @@ function renderGPIOPins(d) {
 
 function renderButtonInfo(d) {
     const showHidden = !!(document.getElementById('showHiddenRelays') && document.getElementById('showHiddenRelays').checked);
-    let html = '';
-    for(let i = 0; i < 16; i++) {
-        if((d.hidden && d.hidden[i]) && !showHidden) continue;
-        const pinChar = i < 8 ? 'A' : 'B';
-        const pinBit = i & 7;
-        const relayName = escapeHtml((d.names && d.names[i]) ? d.names[i] : ('Relay ' + (i+1)));
-        const isHiddenBtn = (d.hidden && d.hidden[i]) ? true : false;
-        const hiddenTag = isHiddenBtn ? ' <span style="color:#C62828;font-weight:700">(hidden)</span>' : '';
-        const relayStatus = (d.count > i) ? ('→ Relay ' + (i+1) + ': ' + relayName + hiddenTag) : '→ no relay configured';
-        html += `<div style="display:flex;align-items:center;gap:10px;padding:8px;border:1px solid #E3E8EF;border-radius:7px;margin-bottom:6px;background:#FAFAFA">
-            <span style="font-weight:700;min-width:60px">Button ${i+1}</span>
-            <span style="flex:1">MCP1 <strong>${pinChar}${pinBit}</strong></span>
-            <span style="flex:1;font-size:12px">${relayStatus}</span>
-        </div>`;
-    }
-    document.getElementById('btnInfo').innerHTML = html;
+    fetch('/api/btncfg').then(r=>r.json()).then(cfg=>{
+        let html = '';
+        for(let i = 0; i < 16; i++) {
+            const r = cfg[i].r, hid = !!(d.hidden && d.hidden[r]);
+            if(hid && !showHidden) continue;
+            const name = escapeHtml((d.names && d.names[r]) ? d.names[r] : tr('relay_n', r+1));
+            html += `<div style="display:flex;align-items:center;gap:10px;padding:8px;border:1px solid #E3E8EF;border-radius:7px;margin-bottom:6px;background:#FAFAFA">
+                <span style="font-weight:700;min-width:60px">${escapeHtml(tr('btn_n', i+1))}</span>
+                <span style="flex:1">MCP2 <strong>${i<8?'A':'B'}${i&7}</strong></span>
+                <span style="flex:1;font-size:12px">\u2192 ${name}${hid?' '+escapeHtml(tr('gpio_hidden')):''}</span>
+                <span><a href="/button?b=${i}">Settings</a></span>
+            </div>`;
+        }
+        document.getElementById('btnInfo').innerHTML = html;
+    }).catch(()=>toast(tr('t_load_err'),false));
 }
 
 function loadGPIO() {
@@ -2262,7 +2214,7 @@ function loadGPIO() {
         }).catch(()=>{
             renderGPIOPins(d);
         });
-    }).catch(()=>toast('Error loading GPIO config',false));
+    }).catch(()=>toast(tr('t_load_err'),false));
 }
 
 function toggleActiveLow(index) {
@@ -2272,12 +2224,12 @@ function toggleActiveLow(index) {
         body:JSON.stringify({index:index})
     }).then(r=>r.json()).then(d=>{
         if(d.success) {
-            toast('Active level: ' + (d.activeLow ? 'LOW' : 'HIGH'));
+            toast(tr('gpio_act_lvl', d.activeLow ? 'LOW' : 'HIGH'));
             loadGPIO();
         } else {
-            toast('Failed: '+d.error, false);
+            toast(tr('failed') + ': ' + d.error, false);
         }
-    }).catch(()=>toast('Error',false));
+    }).catch(()=>toast(tr('error'),false));
 }
 
 function toggleHide(index) {
@@ -2288,12 +2240,12 @@ function toggleHide(index) {
         body: JSON.stringify({index: index, hidden: !current})
     }).then(r=>r.json()).then(d=>{
         if(d.success) {
-            toast(!current ? 'Relay hidden' : 'Relay shown');
+            toast(tr(!current ? 'gpio_r_hid' : 'gpio_r_shn'));
             loadGPIO();
         } else {
-            toast('Failed: '+d.error, false);
+            toast(tr('failed') + ': ' + d.error, false);
         }
-    }).catch(()=>toast('Error', false));
+    }).catch(()=>toast(tr('error'), false));
 }
 
 loadGPIO();
@@ -2305,7 +2257,7 @@ loadGPIO();
 const char condition_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Conditions</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -2316,25 +2268,64 @@ const char condition_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/rename">Rename</a>
 <a href="/sensors">Sensors</a>
 <a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">Conditions — <span id="relayName">&hellip;</span> <a href="/" style="font-size:12px;color:#1565C0;text-decoration:none;margin-left:10px">&larr; back</a></p>
+<p class="ptitle"><span data-i18n="cond_title">Conditions</span> — <span id="relayName">&hellip;</span> <a href="/" style="font-size:12px;color:#1565C0;text-decoration:none;margin-left:10px" data-i18n="back">&larr; back</a></p>
 <div class="card" style="max-width:960px">
 <div id="slotTabs" style="display:flex;gap:4px;margin-bottom:14px;flex-wrap:wrap"></div>
 <div style="margin-bottom:12px">
 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
-<input type="checkbox" id="applyAll" style="width:auto"> Apply to all 8 slots
+<input type="checkbox" id="applyAll" style="width:auto"> <span data-i18n="apply_all">Apply to all 8 slots</span>
 </label>
 </div>
-<p style="font-weight:600;margin-bottom:10px;font-size:14px">Switch relay if the following conditions are met:</p>
+<p style="font-weight:600;margin-bottom:10px;font-size:14px" data-i18n="cond_hdr">Switch relay if the following conditions are met:</p>
 <div id="conditionList" style="min-height:60px"></div>
-<button type="button" class="btn bsave" id="saveBtn" onclick="saveAll()" style="margin-top:16px">&#x1F4BE; Save</button>
-<small style="display:block;margin-top:12px;color:#90A4AE;font-size:11px">Conditions are evaluated continuously while the slot's timer is active (AUTO mode only). If any enabled condition is false, the relay won't switch on. Manual and button override ignore conditions.</small>
+<p style="font-weight:600;margin:16px 0 10px;font-size:14px" data-i18n="act_hdr">Then do this:</p>
+<div id="durBox" style="margin-top:14px">
+<div class="durrow"><b data-i18n="act_lbl">Action</b>
+<select id="act"><option value="0" data-i18n="act_0">Switch relay</option><option value="1" data-i18n="act_1">PWM by sensor</option><option value="2" data-i18n="act_2">Duration</option><option value="3" data-i18n="act_3">Duration + PWM by sensor</option></select></div>
+<div id="adjLine" class="durrow" style="display:block">
+<div style="margin-bottom:6px"><span data-i18n="ren_sens_c">Sensor</span> <select id="asen"></select></div>
+<div class="pwmgrid">
+<span></span><span data-i18n="pwm_val">Sensor value</span><span data-i18n="pwm_on">Pulse ON (s)</span><span data-i18n="pwm_off">Pulse OFF (s)</span>
+<span data-i18n="pwm_lo">Lower point</span><input type="number" id="va" step="any"><input type="number" id="ona" step="0.1" min="0"><input type="number" id="ofa" step="0.1" min="0">
+<span data-i18n="pwm_hi">Upper point</span><input type="number" id="vb" step="any"><input type="number" id="onb" step="0.1" min="0"><input type="number" id="ofb" step="0.1" min="0">
+</div>
+<small style="display:block;margin-top:6px;color:#90A4AE" data-i18n="pwm_hint">Applies to Auto only. Values between the two points are calculated, outside them the end values apply. Steps of 0.1 s.</small>
+</div>
+<div id="durLine" class="durrow">
+<select id="mode" class="dp"><option value="0" data-i18n="dur_steady">Steady ON</option><option value="1" data-i18n="dur_pulsing">Pulsing</option></select>
+<label id="nlbox" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nolimit" style="width:auto"> <span data-i18n="all_day">All day</span></label>
+<span data-i18n="dur_max">Max time</span><input type="text" id="max" placeholder="hh:mm:ss">
+<span class="pu" data-i18n="dur_pon">Pulse ON</span><input type="text" id="on" class="pu" placeholder="hh:mm:ss">
+<span class="pu" data-i18n="dur_poff">Pulse OFF</span><input type="text" id="off" class="pu" placeholder="hh:mm:ss">
+</div>
+<div id="fltMsg" style="display:none;margin-top:6px;color:#E53935;font-weight:700;font-size:13px" data-i18n="pwm_err">SENSOR FAULT: the output is off</div>
+<style>.durrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px;margin-bottom:5px;border:1px solid #E3E8EF;border-radius:6px;background:#FAFAFA;font-size:12px;color:#607D8B}.durrow select,.durrow input[type=text],.durrow input[type=number]{padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;width:90px}.durrow select{width:230px;max-width:100%;background:#fff}.pwmgrid{display:grid;grid-template-columns:auto repeat(3,minmax(0,110px));gap:6px;align-items:center;justify-content:start}.pwmgrid input[type=number]{width:100%;box-sizing:border-box}</style>
+</div>
+<div id="chgBox" style="margin-top:14px">
+<div class="durrow"><label style="display:flex;align-items:center;gap:6px;color:#1A1A2E;font-weight:700"><input type="checkbox" id="c_on" style="width:auto"> <span data-i18n="chg_use">Use this relay as a battery charger</span></label></div>
+<div id="chgBody" style="display:none">
+<div class="durrow"><span data-i18n="chg_type">Battery type</span> <select id="c_type"><option value="0" data-i18n="chg_t0">Lead acid</option><option value="1">Li-ion</option><option value="2">LiFePO4</option><option value="3">NiMH</option></select>
+<span data-i18n="chg_rated">Rated voltage</span> <input type="number" id="c_rated" step="0.1" min="1"> V</div>
+<div class="durrow"><span data-i18n="dur_mode_l">Mode</span> <select id="c_mode"><option value="3" data-i18n="chg_m3">Automatic</option><option value="0" data-i18n="chg_m0">Full charge</option><option value="1" data-i18n="chg_m1">Trickle</option><option value="2" data-i18n="chg_m2">Maintenance</option></select>
+<span data-i18n="chg_vs">Voltage sensor</span> <select id="c_vs"></select></div>
+<div class="durrow" id="c_lead"><span data-i18n="chg_is">Current sensor</span> <select id="c_is"></select>
+<span id="c_fib"><span data-i18n="chg_fi">Full below</span> <input type="number" id="c_fi" step="any" min="0"></span></div>
+<div class="durrow"><span data-i18n="chg_ts">Temperature sensor</span> <select id="c_ts"></select></div>
+<div id="c_info" style="font-size:12px;color:#607D8B;padding:4px 6px"></div>
+<div id="c_now" style="font-size:12px;font-weight:700;color:#1565C0;padding:0 6px"></div>
+<div id="c_warn" style="font-size:12px;font-weight:700;color:#E65100;padding:4px 6px"></div>
+<small style="display:block;color:#90A4AE;font-size:11px;padding:0 6px" data-i18n="chg_hint">The resistor must limit the current. The timer plans and conditions decide when charging is allowed; Duration limits the charging time. Pulsing and PWM under Action are ignored.</small>
+</div>
+</div>
+<button type="button" class="btn bsave" id="saveBtn" onclick="saveAll()" style="margin-top:16px">&#x1F4BE; <span data-i18n="save">Save</span></button>
+<small style="display:block;margin-top:12px;color:#90A4AE;font-size:11px" data-i18n="cond_foot">Conditions are evaluated continuously while the slot's timer is active (AUTO mode only). If any enabled condition is false, the relay won't switch on. Manual and button override ignore conditions.</small>
 </div>
 </main>
 <div id="toast"></div>
@@ -2356,12 +2347,13 @@ async function buildSources(usedIds){
     const rVis=i=>(!relays.length||(i<relays.length&&!(relays[i]&&relays[i].hidden)));
     const sVis=i=>(!sensors.length||(i<sensors.length&&!(sensors[i]&&sensors[i].hidden)));
     const src=[];
-    for(let i=0;i<16;i++) if(rVis(i)||keep(SRC_RELAY+i)) src.push({id:SRC_RELAY+i, name:(relays[i]&&relays[i].name)||('Relay '+(i+1)), group:'Relays'});
-    for(let i=0;i<16;i++) if(rVis(i)||keep(SRC_BTN_OVR+i)) src.push({id:SRC_BTN_OVR+i, name:((buttons[i]&&buttons[i].name)||('Button '+(i+1)))+' override', group:'Buttons (Override)'});
-    for(let i=0;i<48;i++) if(sVis(i)||keep(SRC_SENSOR+i)) src.push({id:SRC_SENSOR+i, name:(sensors[i]&&sensors[i].name)||('Sensor '+(i+1)), group:'Sensors'});
-    for(let i=0;i<16;i++) if(rVis(i)||keep(SRC_RELAY_CYCLES+i)) src.push({id:SRC_RELAY_CYCLES+i, name:((relays[i]&&relays[i].name)||('Relay '+(i+1)))+' cycles', group:'Counters'});
-    for(let i=0;i<16;i++) if(rVis(i)||keep(SRC_RELAY_DAYS_ON+i)) src.push({id:SRC_RELAY_DAYS_ON+i, name:((relays[i]&&relays[i].name)||('Relay '+(i+1)))+' days since ON', group:'Counters'});
-    src.push({id:SRC_CONSTANT, name:'Constant (value)', group:''});
+    const gR=tr('grp_relays'), gB=tr('grp_btns'), gS=tr('grp_sensors'), gC=tr('grp_cnt');
+    for(let i=0;i<16;i++) if(rVis(i)||keep(SRC_RELAY+i)) src.push({id:SRC_RELAY+i, name:(relays[i]&&relays[i].name)||tr('relay_n',i+1), group:gR});
+    for(let i=0;i<16;i++) if(rVis(i)||keep(SRC_BTN_OVR+i)) src.push({id:SRC_BTN_OVR+i, name:tr('ovr_suf',(buttons[i]&&buttons[i].name)||tr('btn_n',i+1)), group:gB});
+    for(let i=0;i<48;i++) if(sVis(i)||keep(SRC_SENSOR+i)) src.push({id:SRC_SENSOR+i, name:(sensors[i]&&sensors[i].name)||tr('ren_sensor_n',i+1), group:gS});
+    for(let i=0;i<16;i++) if(rVis(i)||keep(SRC_RELAY_CYCLES+i)) src.push({id:SRC_RELAY_CYCLES+i, name:tr('cyc_suf',(relays[i]&&relays[i].name)||tr('relay_n',i+1)), group:gC});
+    for(let i=0;i<16;i++) if(rVis(i)||keep(SRC_RELAY_DAYS_ON+i)) src.push({id:SRC_RELAY_DAYS_ON+i, name:tr('don_suf',(relays[i]&&relays[i].name)||tr('relay_n',i+1)), group:gC});
+    src.push({id:SRC_CONSTANT, name:tr('const_val'), group:''});
     return src;
 }
 
@@ -2383,34 +2375,26 @@ function srcOptions(selected, withConstant){
 function renderLine(line, idx){
     const op=line.op;
     let rightHtml='';
-    if(op===0 || op===1){
-        rightHtml='<span style="flex:1;color:#90A4AE;font-size:11px;padding:6px 8px">(no value)</span>';
+    if(op===0 || op===1 || op===9){
+        rightHtml='<span style="flex:1;color:#90A4AE;font-size:11px;padding:6px 8px">'+esc(tr('no_val'))+'</span>';
     } else if(op===8){
-        rightHtml=`<input type="number" step="any" class="cond-val" data-idx="${idx}" data-field="rightVal1" value="${line.rightVal1}" placeholder="low" onchange="onValChange(${idx},'rightVal1',this.value)" style="flex:1;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;min-width:70px">
-                   <span style="color:#607D8B;font-size:12px">and</span>
-                   <input type="number" step="any" class="cond-val" data-idx="${idx}" data-field="rightVal2" value="${line.rightVal2}" placeholder="high" onchange="onValChange(${idx},'rightVal2',this.value)" style="flex:1;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;min-width:70px">`;
+        rightHtml=`<input type="number" step="any" class="cond-val" data-idx="${idx}" data-field="rightVal1" value="${line.rightVal1}" placeholder="${esc(tr('ph_low'))}" onchange="onValChange(${idx},'rightVal1',this.value)" style="flex:1;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;min-width:70px">
+                   <span style="color:#607D8B;font-size:12px">${esc(tr('and_w'))}</span>
+                   <input type="number" step="any" class="cond-val" data-idx="${idx}" data-field="rightVal2" value="${line.rightVal2}" placeholder="${esc(tr('ph_high'))}" onchange="onValChange(${idx},'rightVal2',this.value)" style="flex:1;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;min-width:70px">`;
     } else {
         const isConst=(line.rightSource===SRC_CONSTANT);
         rightHtml=`<select class="cond-right" data-idx="${idx}" onchange="onRightChange(${idx},this.value)" style="flex:1;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px">${srcOptions(line.rightSource, true)}</select>`;
-        if(isConst) rightHtml+=`<input type="number" step="any" class="cond-val" data-idx="${idx}" data-field="rightVal1" value="${line.rightVal1}" placeholder="value" onchange="onValChange(${idx},'rightVal1',this.value)" style="flex:1;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;min-width:70px">`;
+        if(isConst) rightHtml+=`<input type="number" step="any" class="cond-val" data-idx="${idx}" data-field="rightVal1" value="${line.rightVal1}" placeholder="${esc(tr('ph_val'))}" onchange="onValChange(${idx},'rightVal1',this.value)" style="flex:1;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;min-width:70px">`;
     }
     const dim=line.enabled?'':'opacity:0.45;';
+    let opOpts='';
+    for(let k=0;k<10;k++) opOpts+=`<option value="${k}"${op===k?' selected':''}>${esc(tr('op_'+k))}</option>`;
     return `<div style="display:flex;align-items:center;gap:6px;padding:6px;border:1px solid #E3E8EF;border-radius:6px;margin-bottom:5px;background:#FAFAFA;${dim}">
-        <input type="checkbox" ${line.enabled?'checked':''} onchange="onEnableChange(${idx},this.checked)" title="Enable / disable this condition" style="width:auto">
+        <input type="checkbox" ${line.enabled?'checked':''} onchange="onEnableChange(${idx},this.checked)" title="${esc(tr('cond_dis_t'))}" style="width:auto">
         <select class="cond-left" data-idx="${idx}" onchange="onLeftChange(${idx},this.value)" style="flex:1;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px">${srcOptions(line.leftSource, false)}</select>
-        <select class="cond-op" data-idx="${idx}" onchange="onOpChange(${idx},this.value)" style="width:150px;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px">
-            <option value="0"${op===0?' selected':''}>is HIGH</option>
-            <option value="1"${op===1?' selected':''}>is LOW</option>
-            <option value="2"${op===2?' selected':''}>is equal to</option>
-            <option value="3"${op===3?' selected':''}>is not equal to</option>
-            <option value="4"${op===4?' selected':''}>is less than</option>
-            <option value="5"${op===5?' selected':''}>is less or equal</option>
-            <option value="6"${op===6?' selected':''}>is greater than</option>
-            <option value="7"${op===7?' selected':''}>is greater or equal</option>
-            <option value="8"${op===8?' selected':''}>is between</option>
-        </select>
+        <select class="cond-op" data-idx="${idx}" onchange="onOpChange(${idx},this.value)" style="width:150px;padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px">${opOpts}</select>
         ${rightHtml}
-        <button type="button" onclick="deleteLine(${idx})" title="Delete this condition" style="background:#E53935;color:#fff;border:none;width:26px;height:26px;border-radius:5px;cursor:pointer;font-size:14px;line-height:1">&#x00D7;</button>
+        <button type="button" onclick="deleteLine(${idx})" title="${esc(tr('cond_del_t'))}" style="background:#E53935;color:#fff;border:none;width:26px;height:26px;border-radius:5px;cursor:pointer;font-size:14px;line-height:1">&#x00D7;</button>
     </div>`;
 }
 
@@ -2420,23 +2404,24 @@ function renderSlotTabs(){
     for(let s=0;s<8;s++){
         const act=(s===currentSlot);
         const n=(allSlots[s]&&allSlots[s].lines)?allSlots[s].lines.length:0;
-        h+=`<button type="button" onclick="selectSlot(${s})" style="padding:6px 12px;border:1px solid #CFD8DC;border-radius:6px;background:${act?'#1565C0':'#FAFAFA'};color:${act?'#fff':'#1A1A2E'};font-weight:600;font-size:13px;cursor:pointer">Slot ${s+1}${n?' ('+n+')':''}</button>`;
+        h+=`<button type="button" onclick="selectSlot(${s})" style="padding:6px 12px;border:1px solid #CFD8DC;border-radius:6px;background:${act?'#1565C0':'#FAFAFA'};color:${act?'#fff':'#1A1A2E'};font-weight:600;font-size:13px;cursor:pointer">${esc(tr('slot_n',s+1))}${n?' ('+n+')':''}</button>`;
     }
     c.innerHTML=h;
 }
 
 function renderCurrentSlot(){
+    durFill();
     const slot=allSlots[currentSlot];
     const c=document.getElementById('conditionList');
     if(!slot || !slot.lines || slot.lines.length===0){
-        c.innerHTML='<div style="text-align:center;padding:20px;color:#90A4AE;font-size:13px">No conditions for this slot. Click "+ Add condition" to start.</div>';
-        c.innerHTML+='<div style="text-align:center;margin-top:8px"><button type="button" class="btn bon-b" onclick="addLine()">+ Add condition</button></div>';
+        c.innerHTML='<div style="text-align:center;padding:20px;color:#90A4AE;font-size:13px">'+esc(tr('cond_none'))+'</div>';
+        c.innerHTML+='<div style="text-align:center;margin-top:8px"><button type="button" class="btn bon-b" onclick="addLine()">'+esc(tr('cond_add'))+'</button></div>';
         return;
     }
     let h='';
     slot.lines.forEach((line,i)=>{h+=renderLine(line,i);});
-    if(slot.lines.length<10) h+='<div style="text-align:center;margin-top:8px"><button type="button" class="btn bon-b" onclick="addLine()">+ Add condition</button></div>';
-    else h+='<div style="text-align:center;padding:8px;color:#90A4AE;font-size:11px">Maximum 10 conditions reached</div>';
+    if(slot.lines.length<10) h+='<div style="text-align:center;margin-top:8px"><button type="button" class="btn bon-b" onclick="addLine()">'+esc(tr('cond_add'))+'</button></div>';
+    else h+='<div style="text-align:center;padding:8px;color:#90A4AE;font-size:11px">'+esc(tr('cond_max'))+'</div>';
     c.innerHTML=h;
 }
 
@@ -2445,10 +2430,10 @@ function askSaveSlot(nextSlot){
     if(!ov){
         ov=document.createElement('div'); ov.id='slotPrompt';
         ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:1000;padding:16px';
-        ov.innerHTML='<div style="background:#fff;border-radius:10px;padding:18px;max-width:340px;width:100%;box-shadow:0 8px 28px rgba(0,0,0,.25)"><p id="spMsg" style="font-weight:600;margin-bottom:14px;color:#1A1A2E"></p><div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="spNo" class="btn boff-b">No</button><button type="button" id="spYes" class="btn bon-b">Yes</button></div></div>';
+        ov.innerHTML='<div style="background:#fff;border-radius:10px;padding:18px;max-width:340px;width:100%;box-shadow:0 8px 28px rgba(0,0,0,.25)"><p id="spMsg" style="font-weight:600;margin-bottom:14px;color:#1A1A2E"></p><div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="spNo" class="btn boff-b">'+esc(tr('no'))+'</button><button type="button" id="spYes" class="btn bon-b">'+esc(tr('yes'))+'</button></div></div>';
         document.body.appendChild(ov);
     }
-    document.getElementById('spMsg').textContent='Do you want to save changes to Slot '+(currentSlot+1)+'?';
+    document.getElementById('spMsg').textContent=tr('cond_ask', currentSlot+1);
     ov.style.display='flex';
     const yes=document.getElementById('spYes'), no=document.getElementById('spNo');
     yes.disabled=false; no.disabled=false;
@@ -2476,21 +2461,141 @@ function onValChange(i,f,v){const n=parseFloat(v);allSlots[currentSlot].lines[i]
 function addLine(){
     const slot=allSlots[currentSlot];
     if(!slot.lines) slot.lines=[];
-    if(slot.lines.length>=10){toast('Max 10 conditions',false);return;}
+    if(slot.lines.length>=10){toast(tr('cond_max_t'),false);return;}
     const defSrc=(sourcesList.find(s=>s.id>=SRC_SENSOR&&s.id<SRC_RELAY_CYCLES)||sourcesList.find(s=>s.id!==SRC_CONSTANT)||{id:SRC_SENSOR}).id;
     slot.lines.push({enabled:true,leftSource:defSrc,op:0,rightSource:SRC_CONSTANT,rightVal1:0,rightVal2:0});
     dirtySlot=true;renderSlotTabs();renderCurrentSlot();
 }
 function deleteLine(i){
-    if(!confirm('Delete this condition?')) return;
+    if(!confirm(tr('cond_del'))) return;
     allSlots[currentSlot].lines.splice(i,1);
     dirtySlot=true;renderSlotTabs();renderCurrentSlot();
 }
 
+// ---- Action part (shares the slot tabs and the Save button) ----
+const D$=i=>document.getElementById(i);
+const ADJ=['asen','va','ona','ofa','vb','onb','ofb'];
+let durSlots=[], durShown=-1;
+const durTs=t=>[t/3600,t%3600/60,t%60].map(v=>String(Math.floor(v)).padStart(2,'0')).join(':');
+function durSecs(v){const m=v.trim().match(/^(\d{1,2}):([0-5]\d):([0-5]\d)$/);return m?m[1]*3600+m[2]*60+ +m[3]:-1;}
+// action 0 = switch, 1 = PWM, 2 = duration, 3 = duration + PWM
+function durVis(){
+    const a=+D$('act').value, p=D$('mode').value==='1';
+    D$('durLine').style.display=a>=2?'':'none';
+    D$('adjLine').style.display=(a&1)?'block':'none';
+    document.querySelectorAll('.dp').forEach(e=>e.style.display=a===2?'':'none');
+    document.querySelectorAll('.pu').forEach(e=>e.style.display=(a===2&&p)?'':'none');
+    D$('nlbox').style.display=(a===2&&p)?'flex':'none';
+    D$('max').disabled=a===2&&p&&D$('nolimit').checked;
+}
+function durFill(){
+    const d=durSlots[currentSlot];
+    if(!d||durShown===currentSlot) return;
+    durShown=currentSlot;
+    D$('act').value=(d.en?2:0)+(d.adj?1:0); D$('mode').value=d.mode; D$('nolimit').checked=!!d.nl;
+    ['max','on','off'].forEach(k=>D$(k).value=durTs(d[k]));
+    ADJ.forEach(k=>D$(k).value=d[k]===null?'':d[k]);
+    durVis();
+}
+async function durLoad(){
+    try{
+        const sen=await fetch('/api/sensors').then(r=>r.json());
+        durSlots=await fetch('/api/duration?relay='+relayIdx).then(r=>r.json());
+        const used=new Set(durSlots.map(d=>d.asen));
+        sen.forEach((s,i)=>{
+            if(s.typeStr==='MCP3'||(s.hidden&&!used.has(i))) return;
+            const o=document.createElement('option'); o.value=i; o.textContent=s.name||tr('ren_sensor_n',i+1); D$('asen').appendChild(o);
+        });
+        durShown=-1; durFill(); durFault();
+    }catch(e){toast(tr('t_load_err'),false);}
+}
+async function durFault(){
+    try{
+        const d=await fetch('/api/duration?relay='+relayIdx).then(r=>r.json());
+        D$('fltMsg').style.display=(d[0]&&d[0].fault)?'':'none';
+    }catch(e){}
+    setTimeout(durFault,3000);
+}
+async function durSave(all){
+    if(!durSlots.length) return true;
+    const a=+D$('act').value;
+    const d={en:a>=2?1:0,adj:a&1,mode:+D$('mode').value,nl:D$('nolimit').checked?1:0,ap:1};
+    for(const k of ['max','on','off']){d[k]=durSecs(D$(k).value);if(d[k]<0){toast(tr('dur_fmt'),false);return false;}}
+    ADJ.forEach(k=>d[k]=D$(k).value);
+    try{
+        const r=await fetch('/api/duration',{method:'POST',body:new URLSearchParams({relay:relayIdx,slot:currentSlot,all:all?1:0,...d})});
+        if(!r.ok){toast(tr(r.status===400?'act_bad':'failed'),false);return false;}
+    }catch(e){toast(tr('error'),false);return false;}
+    for(let s=0;s<8;s++) if(all||s===currentSlot) durSlots[s]={...d};
+    return true;
+}
+['act','mode','nolimit','max','on','off'].concat(ADJ).forEach(k=>D$(k).addEventListener('change',()=>{dirtySlot=true;durVis();}));
+
+// ---- Battery charger (one per relay, not per plan) ----
+let chgLoaded=false;
+function chgVis(){
+    const on=D$('c_on').checked, type=+D$('c_type').value, lithium=type===1||type===2;
+    D$('chgBody').style.display=on?'':'none';
+    const tr1=D$('c_mode').querySelector('option[value="1"]');
+    tr1.disabled=lithium;
+    if(lithium&&D$('c_mode').value==='1') D$('c_mode').value='3';
+    D$('c_lead').style.display=type===0?'':'none';
+    D$('c_fib').style.display=D$('c_is').value==='255'?'none':'';
+    const cell=[2,3.7,3.2,1.2][type], rated=+D$('c_rated').value;
+    let info='';
+    if(rated>=1){
+        const n=Math.max(1,Math.round(rated/cell)), std=n*cell, V=p=>(std*p/100).toFixed(2);
+        if(type===0) info=tr('chg_i_lead',n,V(120),V(113));
+        else if(type===3) info=tr('chg_i_nimh',n,V(125));
+        else info=tr('chg_i_li',n,V([0,111,108][type]),V([0,107,103][type]));
+    }
+    D$('c_info').textContent=info;
+    const limited=durSlots.some(d=>d.en&&!(d.mode===1&&d.nl));
+    D$('c_warn').textContent=(on&&!limited)?tr('chg_nolim'):'';
+}
+async function chgStatus(){
+    try{
+        const d=await fetch('/api/charger?relay='+relayIdx).then(r=>r.json());
+        D$('c_now').textContent=d.on?tr('chg_now',tr('chg_s'+d.state),d.v===null?'?':d.v):'';
+    }catch(e){}
+    setTimeout(chgStatus,3000);
+}
+async function chgLoad(){
+    try{
+        const sen=await fetch('/api/sensors').then(r=>r.json());
+        const d=await fetch('/api/charger?relay='+relayIdx).then(r=>r.json());
+        const fill=(id,val,none)=>{
+            const s=D$(id);
+            if(none){const o=document.createElement('option');o.value=255;o.textContent=tr('chg_none');s.appendChild(o);}
+            sen.forEach((x,i)=>{
+                if(x.typeStr==='MCP3'||(x.hidden&&i!==val)) return;
+                const o=document.createElement('option');o.value=i;o.textContent=x.name||tr('ren_sensor_n',i+1);s.appendChild(o);
+            });
+            if(d.on) s.value=val;
+        };
+        fill('c_vs',d.vs,false); fill('c_is',d.is,true); fill('c_ts',d.ts,true);
+        D$('c_on').checked=!!d.on; D$('c_type').value=d.on?d.type:2; D$('c_mode').value=d.on?d.mode:3;
+        D$('c_rated').value=d.on?d.rated:12.8; D$('c_fi').value=d.fi;
+        chgLoaded=true; chgVis(); chgStatus();
+    }catch(e){toast(tr('t_load_err'),false);}
+}
+async function chgSave(){
+    if(!chgLoaded) return true;
+    const d={relay:relayIdx,on:D$('c_on').checked?1:0,type:D$('c_type').value,mode:D$('c_mode').value,
+             vs:D$('c_vs').value,is:D$('c_is').value,ts:D$('c_ts').value,rated:D$('c_rated').value,fi:D$('c_fi').value||0};
+    try{
+        const r=await fetch('/api/charger',{method:'POST',body:new URLSearchParams(d)});
+        if(!r.ok){toast(tr(r.status===400?'chg_bad':'failed'),false);return false;}
+    }catch(e){toast(tr('error'),false);return false;}
+    return true;
+}
+['c_on','c_type','c_mode','c_rated','c_vs','c_is','c_ts','c_fi'].forEach(k=>D$(k).addEventListener('change',chgVis));
+
 async function saveAll(){
     const btn=document.getElementById('saveBtn');
-    if(btn){btn.disabled=true;btn.textContent='Saving...';}
+    if(btn){btn.disabled=true;btn.textContent=tr('saving');}
     const applyAll=document.getElementById('applyAll').checked;
+    if(!(await durSave(applyAll)) || !(await chgSave())){if(btn){btn.disabled=false;btn.textContent='\uD83D\uDCBE ' + tr('save');}return false;}
     const payload={
         relay:relayIdx,
         slot:currentSlot,
@@ -2507,7 +2612,7 @@ async function saveAll(){
         let ok=false;
         if(d.success){
             ok=true; dirtySlot=false;
-            toast(applyAll?'Saved to all 8 slots':'Saved');
+            toast(tr(applyAll?'saved_all':'saved'));
             if(applyAll){
                 const lines=allSlots[currentSlot].lines||[];
                 for(let s=0;s<8;s++) allSlots[s]={lines:JSON.parse(JSON.stringify(lines))};
@@ -2516,11 +2621,11 @@ async function saveAll(){
             }else{
                 savedSlots[currentSlot]=JSON.parse(JSON.stringify(allSlots[currentSlot]||{lines:[]}));
             }
-        }else toast('Failed: '+(d.error||''),false);
-        if(btn){btn.disabled=false;btn.textContent='\u{1F4BE} Save';}
+        }else toast(tr('failed') + ': ' + (d.error||''),false);
+        if(btn){btn.disabled=false;btn.textContent='\uD83D\uDCBE ' + tr('save');}
         return ok;
-    }catch(e){toast('Error saving',false);}
-    if(btn){btn.disabled=false;btn.textContent='\u{1F4BE} Save';}
+    }catch(e){toast(tr('error'),false);}
+    if(btn){btn.disabled=false;btn.textContent='\uD83D\uDCBE ' + tr('save');}
     return false;
 }
 
@@ -2550,6 +2655,7 @@ async function loadPage(){
     currentSlot=0;
     renderSlotTabs();
     renderCurrentSlot();
+    durLoad().then(chgLoad);
 }
 
 function tick(){
@@ -2580,10 +2686,297 @@ loadPage();
 
 </script></body></html>)raw";
 
+const char history_html[] PROGMEM = R"raw(<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>History</title>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
+<header>
+<nav>
+<a href="/">Relays</a>
+<a href="/wifi">WiFi</a>
+<a href="/ntp">Time</a>
+<a href="/ap">AP</a>
+<a href="/gpio">GPIO</a>
+<a href="/rename">Rename</a><a href="/sensors">Sensors</a><a href="/history" class="cur">History</a><a href="/system">System</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
+<a href="/help#info">Info</a>
+<a href="/help#about">About</a>
+</nav>
+</header>
+<main>
+<p class="ptitle" data-i18n="nav_history">History</p>
+<div class="card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
+<button type="button" class="btn baut rng" data-s="3600" data-i18n="hi_1h">1 hour</button>
+<button type="button" class="btn baut rng" data-s="86400" data-i18n="hi_1d">24 hours</button>
+<button type="button" class="btn baut rng" data-s="604800" data-i18n="hi_7d">7 days</button>
+<button type="button" class="btn baut rng" data-s="2592000" data-i18n="hi_30d">30 days</button>
+<span style="flex:1"></span>
+<button type="button" class="btn baut" id="csv">&#x2B07; CSV</button>
+<button type="button" class="btn bsave" id="add" style="width:auto;margin:0">+ <span data-i18n="hi_add">Add graph</span></button>
+</div>
+<p id="msg" style="color:#90A4AE;font-size:12px;margin-bottom:10px"></p>
+<div id="graphs"></div>
+</main>
+<div id="toast"></div>
+<script>
+const $ = id=>document.getElementById(id);
+function toast(m,ok=true){const t=$('toast');t.textContent=m;t.className='show '+(ok?'ok':'er');clearTimeout(t._t);t._t=setTimeout(()=>t.className='',3000);}
+let items=[], byId={}, lim=[], cfg={g:[]}, days=[], now=0, range=86400, data={s:[],e:[]};
+const cache={};
+try{ range = +localStorage.getItem('hiRange') || 86400; }catch(e){}
+let openList=[];
+try{ openList = JSON.parse(localStorage.getItem('hiOpen')||'[]'); }catch(e){}
+function keep(){ try{ localStorage.setItem('hiRange',range); localStorage.setItem('hiOpen',JSON.stringify(cfg.g.map(g=>!!g.open))); }catch(e){} }
+
+const color = id=>{ const i = items.findIndex(x=>x.id===id); return 'hsl('+Math.round((211+i*137.508)%360)+',70%,'+(i%2?38:48)+'%)'; };
+const onOff = it=>it.k==='r'||it.k==='b'||it.k==='d';
+const NAMES={96:'hi_duty',97:'hi_freq',98:'hi_high',99:'hi_low',192:'hi_rssi',193:'hi_mem',194:'hi_rtct'};
+function label(it){
+  if(NAMES[it.id]) return tr(NAMES[it.id]);
+  if(it.k==='q') return it.n+' ('+tr(it.id<144?'hi_pon':'hi_poff')+')';
+  if(it.k==='c') return it.n+' ('+tr('hi_chg')+')';
+  if(it.k==='v') return it.n+' ('+tr('hi_volt')+')';
+  if(it.k==='t') return it.n+' ('+tr('hi_ctime')+')';
+  return it.n;
+}
+const chgName = v=>{ const k=['chg_s0','chg_s1','chg_s2','chg_s3','chg_s4','chg_s5','chg_s6','chg_s7','chg_s8','chg_s9','chg_s10','chg_s11'][v]; return k&&window.I18N&&window.I18N[k] ? tr(k) : String(v); };
+
+function mark(c,kind,x,y,on,col){
+  c.beginPath();
+  if(kind==='b') c.rect(x-3.5,y-3.5,7,7);
+  else if(kind==='d'){ c.moveTo(x,y-4.5); c.lineTo(x+4.5,y+3.5); c.lineTo(x-4.5,y+3.5); c.closePath(); }
+  else c.arc(x,y,4,0,7);
+  c.fillStyle = on ? col : '#fff'; c.fill();
+  c.strokeStyle = col; c.lineWidth = 1.6; c.stroke();
+}
+function chip(it){
+  const s=document.createElement('span'); s.style.cssText='display:inline-flex;align-items:center;gap:4px';
+  const cv=document.createElement('canvas'); cv.width=24; cv.height=24; cv.style.cssText='width:12px;height:12px';
+  const c=cv.getContext('2d'); c.scale(2,2);
+  if(onOff(it)) mark(c,it.k,6,6,true,color(it.id));
+  else { c.fillStyle=color(it.id); c.fillRect(0,4.5,12,3); }
+  const t=document.createElement('span'); t.textContent=label(it);
+  s.append(cv,t); return s;
+}
+
+function parse(buf){
+  const d=new DataView(buf), out={s:[],e:[]};
+  let p=0;
+  while(p<d.byteLength){
+    const type=d.getUint8(p);
+    if(type===69 && p+7<=d.byteLength){ out.e.push([d.getUint32(p+1,true), d.getUint8(p+5), d.getUint8(p+6)]); p+=7; }
+    else if(type===83 && p+6<=d.byteLength){
+      const n=d.getUint8(p+5), v={};
+      if(p+6+n*5>d.byteLength) break;
+      for(let i=0;i<n;i++) v[d.getUint8(p+6+i*5)] = d.getFloat32(p+7+i*5,true);
+      out.s.push([d.getUint32(p+1,true), v]); p+=6+n*5;
+    } else break;
+  }
+  return out;
+}
+async function loadData(){
+  const from = now-range, today = Math.floor(now/86400), all={s:[],e:[]};
+  const want = days.filter(d=>(d+1)*86400>from);
+  for(let i=0;i<want.length;i++){
+    const d=want[i];
+    if(!cache[d] || d>=today){
+      if(want.length>2) $('msg').textContent = tr('hi_load', i+1, want.length);
+      const r = await fetch('/api/history/day?d='+d);
+      cache[d] = r.ok ? parse(await r.arrayBuffer()) : {s:[],e:[]};
+    }
+    for(const x of cache[d].s) if(x[0]>=from) all.s.push(x);
+    for(const x of cache[d].e) if(x[0]>=from) all.e.push(x);
+  }
+  data=all;
+  $('msg').textContent = !now ? tr('hi_noclock') : !data.s.length ? tr('hi_empty') : '';
+}
+
+const fmt = (t,long)=>{ const d=new Date(t*1000), p=n=>String(n).padStart(2,'0');
+  const hm=p(d.getHours())+':'+p(d.getMinutes()), dm=p(d.getDate())+'.'+p(d.getMonth()+1)+'.';
+  return long ? dm+' '+hm : range>86400 ? dm : hm; };
+
+function draw(cv, g, read){
+  const list = g.i.map(id=>byId[id]).filter(Boolean);
+  const lines = list.filter(it=>!onOff(it) && it.k!=='c'), tracks = list.filter(it=>onOff(it)||it.k==='c');
+  const units=[...new Set(lines.map(it=>it.u))];
+  const W = cv.parentNode.clientWidth, L=52, R=8, PH=130, TH=20;
+  const H = units.length*(PH+14) + tracks.length*TH + 22;
+  const dpr = window.devicePixelRatio||1;
+  cv.width=W*dpr; cv.height=H*dpr; cv.style.width=W+'px'; cv.style.height=H+'px';
+  const c=cv.getContext('2d'); c.scale(dpr,dpr); c.font='11px sans-serif';
+  const from=now-range, X=t=>L+(t-from)/range*(W-L-R);
+  let y=0;
+  for(const u of units){
+    const ls=lines.filter(it=>it.u===u);
+    let lo=Infinity, hi=-Infinity;
+    for(const s of data.s) for(const it of ls){ const v=s[1][it.id]; if(v!==undefined){ if(v<lo)lo=v; if(v>hi)hi=v; } }
+    const marks = g.l ? lim.filter(m=>ls.some(it=>it.id===m.s)) : [];
+    for(const m of marks){ if(m.v<lo)lo=m.v; if(m.v>hi)hi=m.v; }
+    if(lo>hi){ lo=0; hi=1; }
+    const pad=(hi-lo)*0.08||1, low=lo; lo-=pad; hi+=pad; if(low>=0 && lo<0) lo=0;
+    const Y=v=>y+12+(PH-4)*(1-(v-lo)/(hi-lo));
+    c.fillStyle='#607D8B'; c.textAlign='left'; c.fillText(u,2,y+10);
+    c.strokeStyle='#E3E8EF'; c.lineWidth=1; c.textAlign='right';
+    for(let i=0;i<=4;i++){ const v=lo+(hi-lo)*i/4, yy=Y(v);
+      c.beginPath(); c.moveTo(L,yy); c.lineTo(W-R,yy); c.stroke();
+      c.fillText(Math.abs(v)>=1000?v.toFixed(0):v.toFixed(1), L-5, yy+4); }
+    for(const m of marks){            // limits from the conditions, dashed
+      c.strokeStyle=c.fillStyle=color(m.s); c.lineWidth=1; c.setLineDash([5,4]);
+      c.beginPath(); c.moveTo(L,Y(m.v)); c.lineTo(W-R,Y(m.v)); c.stroke(); c.setLineDash([]);
+      c.textAlign='right'; c.fillText(m.r+' '+m.op+' '+m.v, W-R-2, Y(m.v)-3);
+    }
+    for(const it of ls){
+      // one point per pixel column: the average of its samples
+      c.strokeStyle=color(it.id); c.lineWidth=1.8; c.beginPath();
+      let px=null, sum=0, n=0, last=0, tsum=0, open=false;
+      const flush=()=>{ if(!n) return; const t=tsum/n, xx=X(t), yy=Y(sum/n);
+        if(!open || t-last>Math.max(150, range/(W-L-R)*3)) c.moveTo(xx,yy); else c.lineTo(xx,yy);
+        open=true; last=t; sum=0; n=0; tsum=0; };
+      for(const s of data.s){ const v=s[1][it.id]; if(v===undefined) continue;
+        const col=Math.floor(X(s[0])); if(col!==px){ flush(); px=col; }
+        sum+=v; tsum+=s[0]; n++; }
+      flush(); c.stroke();
+    }
+    y+=PH+14;
+  }
+  for(const it of tracks){
+    const mid=y+TH/2, col=color(it.id);
+    c.fillStyle='#F4F6F9'; c.fillRect(L,y+3,W-L-R,TH-6);
+    c.fillStyle='#455A64'; c.textAlign='right';
+    let name=it.n; while(name.length>1 && c.measureText(name).width>L-6) name=name.slice(0,-1);
+    c.fillText(name, L-4, mid+4);
+    c.fillStyle=col;
+    for(const s of data.s){ const v=s[1][it.id]; if(v===undefined || v<=0) continue;
+      const a=Math.max(L,X(s[0]-60));
+      c.globalAlpha = it.k==='c' ? Math.min(0.9,0.2+v*0.07) : 0.15+v/100*0.55;
+      c.fillRect(a, y+5, Math.max(1,X(s[0])-a), TH-10); }
+    c.globalAlpha=1;
+    const ev=data.e.filter(e=>e[1]===it.id);
+    // too many switch points would only make a solid line
+    if(ev.length <= (W-L-R)/5) for(const e of ev.slice().sort((a,b)=>it.k==='b'?a[2]-b[2]:0)) mark(c,it.k,X(e[0]),mid,e[2]===1,col);
+    y+=TH;
+  }
+  c.fillStyle='#90A4AE';
+  const ticks = W<450?3:6;
+  for(let i=0;i<=ticks;i++){ c.textAlign = i===0?'left':i===ticks?'right':'center';
+    c.fillText(fmt(from+range*i/ticks), L+(W-L-R)*i/ticks, y+15); }
+
+  const show=ev=>{
+    const x=ev.clientX-cv.getBoundingClientRect().left; if(x<L) return;
+    const t=from+(x-L)/(W-L-R)*range;
+    let lo=0, hi=data.s.length-1;
+    while(lo<hi){ const m=(lo+hi)>>1; if(data.s[m][0]<t) lo=m+1; else hi=m; }
+    const s=data.s[lo];
+    if(!s || Math.abs(s[0]-t)>Math.max(120,range/100)){ read.textContent=''; return; }
+    read.textContent = fmt(s[0],true)+'   '+list.filter(it=>s[1][it.id]!==undefined).map(it=>{
+      const v=s[1][it.id];
+      return label(it)+': '+(it.k==='c'?chgName(v):onOff(it)?Math.round(v)+' %':(+v.toFixed(2))+' '+it.u);
+    }).join('   ');
+  };
+  cv.onpointermove=show; cv.onpointerdown=show;
+}
+
+function save(){
+  keep();
+  fetch('/api/history/config',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({g:cfg.g.map(g=>({n:g.n,i:g.i,l:g.l?1:0}))})})
+  .then(r=>r.json()).then(d=>{ if(!d.success) toast(tr('failed'),false); })
+  .catch(()=>toast(tr('error'),false));
+}
+const GROUPS=[['s','hi_g_s'],['d','hi_g_d'],['r','hi_g_r'],['b','hi_g_b'],['q','hi_g_q'],['p','hi_g_p'],['cvt','hi_g_c'],['h','hi_g_h']];
+function render(){
+  const box=$('graphs'); box.textContent='';
+  $('add').disabled = cfg.g.length>=16;
+  document.querySelectorAll('.rng').forEach(b=>b.style.background = +b.dataset.s===range ? '#1565C0' : '');
+  cfg.g.forEach((g,n)=>{
+    const card=document.createElement('div'); card.className='card fcrd'; card.style.cssText='margin-bottom:14px;max-width:900px';
+    card.innerHTML='<label style="display:flex;align-items:center;gap:8px;font-weight:700;cursor:pointer;margin:0"><input type="checkbox" autocomplete="off" style="width:auto;margin:0"><span></span></label>';
+    const cb=card.querySelector('input'), title=card.querySelector('span');
+    title.textContent = g.n || tr('hi_graph', n+1);
+    cb.checked=!!g.open;
+    cb.onchange=()=>{ g.open=cb.checked; keep(); render(); };
+    box.append(card);
+    if(!g.open) return;
+    const body=document.createElement('div'); body.style.marginTop='12px';
+    body.innerHTML='<div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;margin-bottom:6px"></div><div><canvas style="display:block;touch-action:pan-y"></canvas></div>'
+      +'<div style="font-size:12px;color:#455A64;min-height:18px;white-space:pre-wrap"></div>'
+      +'<button type="button" class="btn baut" style="margin-top:8px;padding:9px 18px;font-size:13px"></button>'
+      +'<div style="margin-top:6px"></div>';
+    card.append(body);
+    const [legend, wrap, read, pick, det] = body.children;
+    g.i.forEach(id=>{ if(byId[id]) legend.append(chip(byId[id])); });
+    if(g.edit===undefined) g.edit = !g.i.length;
+    const showPick=()=>{ det.style.display = g.edit ? '' : 'none'; pick.textContent = (g.edit?'\u25B2 ':'\u25BC ')+tr('hi_choose'); };
+    pick.onclick=()=>{ g.edit=!g.edit; showPick(); };
+    showPick();
+    const name=document.createElement('input'); name.type='text'; name.maxLength=30; name.value=g.n||'';
+    name.placeholder=tr('hi_name'); name.style.cssText='display:block;width:100%;max-width:300px;margin:8px 0;padding:8px 10px;font-size:13px;border:1px solid #CFD8DC;border-radius:6px;background:#fff';
+    name.onchange=()=>{ g.n=name.value.trim(); title.textContent=g.n||tr('hi_graph',n+1); save(); };
+    det.append(name);
+    for(const [k,key] of GROUPS){
+      const its=items.filter(x=>k.includes(x.k)); if(!its.length) continue;
+      const h=document.createElement('p'); h.style.cssText='font-size:11px;font-weight:700;color:#90A4AE;margin:8px 0 4px'; h.textContent=tr(key); det.append(h);
+      const row=document.createElement('div'); row.style.cssText='display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px';
+      for(const it of its){
+        const l=document.createElement('label'); l.style.cssText='display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer';
+        const x=document.createElement('input'); x.type='checkbox'; x.style.cssText='width:auto;margin:0'; x.checked=g.i.includes(it.id);
+        x.onchange=()=>{ if(x.checked) g.i.push(it.id); else g.i=g.i.filter(v=>v!==it.id); g.edit=true; save(); render(); };
+        l.append(x,chip(it)); row.append(l);
+      }
+      det.append(row);
+    }
+    if(lim.length){
+      const l=document.createElement('label'); l.style.cssText='display:flex;align-items:center;gap:6px;margin:12px 0 0;font-size:12px;cursor:pointer';
+      const x=document.createElement('input'); x.type='checkbox'; x.style.cssText='width:auto;margin:0'; x.checked=!!g.l;
+      x.onchange=()=>{ g.l=x.checked?1:0; save(); render(); };
+      const t=document.createElement('span'); t.textContent=tr('hi_lim'); l.append(x,t); det.append(l);
+    }
+    const del=document.createElement('button'); del.type='button'; del.className='btn bdanger'; del.style.cssText='display:block;margin-top:12px'; del.textContent=tr('hi_del');
+    del.onclick=()=>{ if(!confirm(tr('hi_del_c'))) return; cfg.g.splice(n,1); save(); render(); };
+    det.append(del);
+    draw(wrap.firstChild, g, read);
+  });
+}
+
+let busy=false;
+async function refresh(){
+  if(busy) return; busy=true;
+  try{
+    const r=await fetch('/api/history'); if(!r.ok) throw 0;
+    const d=await r.json();
+    const first = !items.length && !cfg.g.length;
+    items=d.items; byId=Object.fromEntries(items.map(x=>[x.id,x])); now=d.now||0; days=d.days||[]; lim=d.lim||[];
+    if(first) cfg={g:(d.cfg.g||[]).map((g,i)=>({n:g.n||'',i:g.i||[],l:g.l||0,open:!!openList[i]}))};
+    await loadData();
+    if(!document.activeElement || document.activeElement.type!=='text') render();
+  }catch(e){ $('msg').textContent=tr('error'); }
+  busy=false;
+}
+document.querySelectorAll('.rng').forEach(b=>b.onclick=async()=>{ range=+b.dataset.s; keep(); await loadData(); render(); });
+$('add').onclick=()=>{ if(cfg.g.length>=16) return; cfg.g.push({n:'',i:[],open:true}); save(); render(); };
+$('csv').onclick=()=>{
+  const comma = (1.5).toLocaleString().includes(',');
+  const num = v=>comma ? String(v).replace('.',',') : String(v);
+  const ids=[...new Set(cfg.g.flatMap(g=>g.i))].filter(id=>byId[id]);
+  const q = s=>'"'+String(s).replace(/"/g,'""')+'"';
+  const rows = data.s.map(s=>[s[0], ids.map(id=>s[1][id]===undefined?'':num(+s[1][id].toFixed(2)))])
+    .concat(data.e.filter(e=>ids.includes(e[1])).map(e=>[e[0], ids.map(id=>id===e[1]?(e[2]?'ON':'OFF'):'')]))
+    .sort((a,b)=>a[0]-b[0]);
+  const p=n=>String(n).padStart(2,'0');
+  const stamp=t=>{const d=new Date(t*1000); return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());};
+  const text='\ufeff'+[ [tr('hi_time'),...ids.map(id=>q(label(byId[id])+(byId[id].u?' ['+byId[id].u+']':'')))] ,
+    ...rows.map(r=>[stamp(r[0]),...r[1]]) ].map(r=>r.join(';')).join('\r\n');
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'})); a.download='history.csv'; a.click();
+};
+window.addEventListener('resize',()=>render());
+refresh();
+setInterval(()=>{ if(!document.hidden && range<=86400) refresh(); }, 60000);
+</script></body></html>)raw";
+
 const char system_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>System</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -2592,67 +2985,123 @@ const char system_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/ap">AP</a>
 <a href="/gpio">GPIO</a>
 <a href="/rename">Rename</a><a href="/sensors">Sensors</a><a href="/system" class="cur">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">System Information &amp; Settings</p>
+<p class="ptitle" data-i18n="sys_title">System Information &amp; Settings</p>
 <div class="ibar" id="ibar">
-<div class="ibox"><div class="l">STA IP</div><div class="v" id="sip">&hellip;</div></div>
-<div class="ibox"><div class="l">AP IP</div><div class="v" id="sap">&hellip;</div></div>
-<div class="ibox"><div class="l">Free Heap</div><div class="v" id="shp">&hellip;</div></div>
-<div class="ibox"><div class="l">Uptime</div><div class="v" id="sup">&hellip;</div></div>
-<div class="ibox"><div class="l">WiFi RSSI</div><div class="v" id="srs">&hellip;</div></div>
-<div class="ibox"><div class="l">Last Sync Source</div><div class="v" id="stsrc" style="font-size:13px">&hellip;</div></div>
-<div class="ibox"><div class="l">Current Authority</div><div class="v" id="sauth" style="font-size:13px">&hellip;</div></div>
-<div class="ibox"><div class="l">Timezone</div><div class="v" id="stz" style="font-size:13px;word-break:break-word">&hellip;</div></div>
-<div class="ibox"><div class="l">DST Status</div><div class="v" id="sdst" style="font-size:13px">&hellip;</div></div>
-<div class="ibox"><div class="l">UTC Epoch</div><div class="v" id="sutc" style="font-size:11px">&hellip;</div></div>
-<div class="ibox"><div class="l">NTP Last Sync</div><div class="v" id="snt">&hellip;</div></div>
-<div class="ibox"><div class="l">Last Browser Sync</div><div class="v" id="sbs">&hellip;</div></div>
-<div class="ibox"><div class="l">NTP Server</div><div class="v" id="sns" style="font-size:12px;word-break:break-all">&hellip;</div></div>
-<div class="ibox"><div class="l">Chip Model</div><div class="v" id="sch">&hellip;</div></div>
-<div class="ibox"><div class="l">mDNS Hostname</div><div class="v" id="smdns">&hellip;</div></div>
-<div class="ibox"><div class="l">Relay Count</div><div class="v" id="src">&hellip;</div></div>
-<div class="ibox"><div class="l">GMT Offset</div><div class="v" id="sgmt" style="font-size:13px">&hellip;</div></div>
-<div class="ibox"><div class="l">Drift Comp</div><div class="v" id="sdrift" style="font-size:13px">&hellip;</div></div>
-<div class="ibox"><div class="l">GPIO Mode</div><div class="v" id="sactmode" style="font-size:12px">&hellip;</div></div>
-<div class="ibox"><div class="l">DS3231 RTC</div><div class="v" id="srtc">&hellip;</div></div>
-<div class="ibox"><div class="l">DS3231 Last Sync</div><div class="v" id="srtcsync">&hellip;</div></div>
-<div class="ibox"><div class="l">DS3231 Temp</div><div class="v" id="srtctemp">&hellip;</div></div>
-<div class="ibox"><div class="l">Sync Direction</div><div class="v" id="ssyncdir" style="font-size:12px;color:#7B1FA2;word-break:break-word">&hellip;</div></div>
-<div class="ibox"><div class="l">WiFi Station</div><div class="v" id="stawifi">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_sta_ip">STA IP</div><div class="v" id="sip">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_ap_ip">AP IP</div><div class="v" id="sap">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_heap">Free Heap</div><div class="v" id="shp">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_up">Uptime</div><div class="v" id="sup">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_rssi">WiFi RSSI</div><div class="v" id="srs">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_lsrc">Last Sync Source</div><div class="v" id="stsrc" style="font-size:13px">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_auth">Current Authority</div><div class="v" id="sauth" style="font-size:13px">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_tz">Timezone</div><div class="v" id="stz" style="font-size:13px;word-break:break-word">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_dst">DST Status</div><div class="v" id="sdst" style="font-size:13px">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_utc">UTC Epoch</div><div class="v" id="sutc" style="font-size:11px">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_ntps">NTP Last Sync</div><div class="v" id="snt">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_brs">Last Browser Sync</div><div class="v" id="sbs">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_nsrv">NTP Server</div><div class="v" id="sns" style="font-size:12px;word-break:break-all">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_chip">Chip Model</div><div class="v" id="sch">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_mdns">mDNS Hostname</div><div class="v" id="smdns">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_rcnt">Relay Count</div><div class="v" id="src">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_gmt">GMT Offset</div><div class="v" id="sgmt" style="font-size:13px">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_drift">Drift Comp</div><div class="v" id="sdrift" style="font-size:13px">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_gpio">GPIO Mode</div><div class="v" id="sactmode" style="font-size:12px">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_rtc">DS3231 RTC</div><div class="v" id="srtc">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_rtcs">DS3231 Last Sync</div><div class="v" id="srtcsync">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_rtct">DS3231 Temp</div><div class="v" id="srtctemp">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_sdir">Sync Direction</div><div class="v" id="ssyncdir" style="font-size:12px;color:#7B1FA2;word-break:break-word">&hellip;</div></div>
+<div class="ibox"><div class="l" data-i18n="sys_wsta">WiFi Station</div><div class="v" id="stawifi">&hellip;</div></div>
 </div>
 
-<div class="card fcrd">
-<p style="font-weight:700;margin-bottom:12px">Web password</p>
-<p style="color:#90A4AE;font-size:12px;margin-bottom:10px">
-Optional. When set, the browser asks once for access (username <strong>admin</strong> + your password).
-Refresh stays logged in. Leave empty to disable. 4–16 letters or numbers.
-</p>
-<div class="fg"><label>New password</label>
-<input type="password" id="webPass" maxlength="16" placeholder="e.g. 1234" autocomplete="new-password" style="max-width:50%;width:50%">
+<div class="card fcrd" style="margin-bottom:14px">
+<label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;cursor:pointer;margin:0"><input type="checkbox" autocomplete="off" style="width:auto;margin:0" onchange="openBox(this)"> <span data-i18n="sys_lang">Language</span></label>
+<div style="display:none;margin-top:12px">
+<div class="fg" style="margin-bottom:6px">
+<select id="langSel" onchange="setLang(this.value)">
+<option value="en">English</option>
+<option value="de">Deutsch</option>
+<option value="fr">Français</option>
+<option value="es">Español</option>
+<option value="zh">中文</option>
+</select>
+<small data-i18n="sys_lang_h">Changes both the Web UI and the LilyGO display language.</small>
 </div>
-<div class="fg"><label>Confirm</label>
-<input type="password" id="webPass2" maxlength="16" placeholder="repeat password" autocomplete="new-password" style="max-width:50%;width:50%">
 </div>
-<p id="authState" style="font-size:12px;margin-bottom:8px;color:#607D8B">Status: …</p>
+</div>
+
+<div class="card fcrd" style="margin-bottom:14px">
+<label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;cursor:pointer;margin:0"><input type="checkbox" autocomplete="off" style="width:auto;margin:0" onchange="openBox(this)"> <span data-i18n="bk_t">Backup and restore</span></label>
+<div style="display:none;margin-top:12px">
+<p style="color:#90A4AE;font-size:12px;margin-bottom:10px" data-i18n="bk_h">Saves all settings in one file. The file contains your passwords, so keep it private.</p>
 <div style="display:flex;gap:8px;flex-wrap:wrap">
-<button type="button" class="btn bsave" style="width:auto;margin:0" onclick="saveWebPass()">Save password</button>
-<button type="button" class="btn baut" style="width:auto;margin:0" onclick="clearWebPass()">Clear (disable)</button>
+<button type="button" class="btn bsave" style="width:auto;margin:0" onclick="location.href='/api/backup'">&#x1F4BE; <span data-i18n="bk_dl">Download backup</span></button>
+<button type="button" class="btn baut" onclick="document.getElementById('bkFile').click()">&#x1F4C2; <span data-i18n="bk_up">Restore from file</span></button>
+<input type="file" id="bkFile" accept=".r16" style="display:none" onchange="restoreBk(this)">
+</div>
+</div>
+</div>
+
+<div class="card fcrd" style="margin-bottom:14px">
+<label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;cursor:pointer;margin:0"><input type="checkbox" autocomplete="off" style="width:auto;margin:0" onchange="openBox(this)"> <span data-i18n="upd_t">Firmware update</span> <span id="ghBadge" style="color:#2E7D32;font-size:12px"></span></label>
+<div style="display:none;margin-top:12px">
+<p style="color:#90A4AE;font-size:12px;margin-bottom:10px" data-i18n="upd_h">Choose the file firmware.bin. All relays are off during the update, then the device restarts. Your settings are kept.</p>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;font-size:12px;color:#607D8B">
+<strong id="ghVer"></strong>
+<button type="button" class="btn baut" onclick="ghCheck()" data-i18n="gh_check">Check GitHub now</button>
+<button type="button" class="btn bsave" id="ghInst" style="width:auto;margin:0;display:none" onclick="ghInstall()" data-i18n="gh_inst">Install</button>
+<span id="ghState"></span>
+</div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+<input type="file" id="fwFile" accept=".bin" style="max-width:100%;font-size:12px">
+<button type="button" class="btn baut" id="fwBtn" onclick="updateFw()" data-i18n="upd_btn">Update</button>
+<span id="fwState" style="font-size:12px;color:#607D8B"></span>
+</div>
+<div style="margin-top:10px">
+<button type="button" class="btn baut" onclick="rollbackFw()">&#x21A9; <span data-i18n="upd_back">Back to previous version</span></button>
+</div>
+</div>
+</div>
+
+<div class="card fcrd" style="margin-bottom:14px">
+<label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;cursor:pointer;margin:0"><input type="checkbox" autocomplete="off" style="width:auto;margin:0" onchange="openBox(this)"> <span data-i18n="sys_pw_t">Website login</span></label>
+<div style="display:none;margin-top:12px">
+<p style="color:#90A4AE;font-size:12px;margin-bottom:10px" data-i18n="sys_pw_h">When on, the browser asks for this name and password before it shows the website. 4–16 letters or numbers for the password.</p>
+<p id="authState" style="font-size:13px;font-weight:700;margin-bottom:8px;color:#607D8B">…</p>
+<div class="fg"><label data-i18n="pw_name">Name</label>
+<input type="text" id="webUser" maxlength="16" value="admin" oninput="this.dataset.edited=1" autocomplete="off" autocapitalize="none" style="width:100%;max-width:340px">
+</div>
+<div class="fg"><label data-i18n="sys_pw_new">Password</label>
+<input type="password" id="webPass" maxlength="16" placeholder="e.g. 1234" data-i18n-ph="sys_pw_ph1" autocomplete="new-password" style="width:100%;max-width:340px">
+</div>
+<div class="fg"><label data-i18n="sys_pw_conf">Repeat password</label>
+<input type="password" id="webPass2" maxlength="16" placeholder="repeat password" data-i18n-ph="sys_pw_ph2" autocomplete="new-password" style="width:100%;max-width:340px">
+</div>
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<button type="button" class="btn bsave" id="pwOn" style="width:auto;margin:0" onclick="saveWebPass()">Switch login on</button>
+<button type="button" class="btn baut" id="pwOff" style="width:auto;margin:0" onclick="clearWebPass()" data-i18n="sys_pw_clr">Switch login off</button>
+</div>
 </div>
 </div>
 
 <div class="card fcrd">
-<p style="font-weight:700;margin-bottom:12px">Device Control</p>
-<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
-<button class="btn bwarn" onclick="rst()" style="padding:9px 18px;border-radius:6px;font-size:13px;font-weight:600">&#x1F504; Verify Services</button>
-<button class="btn bdanger" onclick="fct()" style="padding:9px 18px;border-radius:6px;font-size:13px;font-weight:600">&#x26A0; Factory Reset</button>
+<label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;cursor:pointer;margin:0"><input type="checkbox" autocomplete="off" style="width:auto;margin:0" onchange="openBox(this)"> <span data-i18n="sys_ctrl">Repair and reset</span></label>
+<div style="display:none;margin-top:12px">
+<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+<button class="btn bwarn" onclick="rst()" style="padding:9px 18px;border-radius:6px;font-size:13px;font-weight:600">&#x1F504; <span data-i18n="sys_vfy">Restart connections</span></button>
+<span style="color:#90A4AE;font-size:12px" data-i18n="sys_vfy_h">Reconnects WiFi and clock without restarting the box.</span>
 </div>
-<p style="color:#90A4AE;font-size:12px;margin-top:10px">Factory reset clears all the settings.<br>Alternatively, hold the <strong>BOOT button</strong> for 5 seconds to trigger a hardware factory reset.</p>
+<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+<button class="btn bdanger" onclick="fct()" style="padding:9px 18px;border-radius:6px;font-size:13px;font-weight:600">&#x26A0; <span data-i18n="sys_fct">Factory Reset</span></button>
+<span style="color:#90A4AE;font-size:12px" data-i18n="sys_fct_h">Prepares the unit to give away: erases all settings and WiFi data.</span>
+</div>
+</div>
 </div>
 </main>
 <div id="toast"></div>
@@ -2710,17 +3159,17 @@ function fmtUp(s){
 }
 
 function fmtAge(s){
-  if(typeof s !== 'number' || !isFinite(s) || s < 0 || s === 4294967295) return 'Never';
+  if(typeof s !== 'number' || !isFinite(s) || s < 0 || s === 4294967295) return tr('ts_never');
   s = Math.floor(s);
-  if(s < 60) return 'Just now';
-  if(s < 3600) return Math.floor(s/60) + ' min ago';
+  if(s < 60) return tr('sys_just_now');
+  if(s < 3600) return tr('sys_min_ago', Math.floor(s/60));
   const h = Math.floor(s/3600);
-  return h + 'h ' + Math.floor((s%3600)/60) + 'm ago';
+  return h + 'h ' + Math.floor((s%3600)/60) + 'm';
 }
 
 function rssiDesc(r){
   if(typeof r !== 'number' || !isFinite(r) || r === 0) return '\u2014';
-  return r + 'dBm (' + (r>=-50?'Excellent':r>=-60?'Good':r>=-70?'Fair':'Weak') + ')';
+  return r + 'dBm (' + tr(r>=-50?'sys_ex':r>=-60?'sys_gd':r>=-70?'sys_fr':'sys_wk') + ')';
 }
 
 function formatGmtOffset(sec){
@@ -2751,16 +3200,20 @@ function loadSys(){
   }).then(d=>{
     loadSys._inflight = false;
     if(!d || typeof d !== 'object' || Array.isArray(d) || Object.keys(d).length === 0) return;
+    const ls = document.getElementById('langSel');
+    if(ls && d.lang && document.activeElement !== ls) ls.value = d.lang;
     const as = document.getElementById('authState');
     if (as) {
-      as.textContent = d.authEnabled
-        ? 'Status: protection ON (username: admin)'
-        : 'Status: protection OFF (open access)';
+      as.textContent = tr(d.authEnabled ? 'sys_pw_on' : 'sys_pw_off');
       as.style.color = d.authEnabled ? '#2E7D32' : '#607D8B';
+      document.getElementById('pwOn').textContent = tr(d.authEnabled ? 'pw_save_ch' : 'sys_pw_save');
+      document.getElementById('pwOff').disabled = !d.authEnabled;
+      const wu = document.getElementById('webUser');
+      if (d.webUser && !wu.dataset.edited && document.activeElement !== wu) wu.value = d.webUser;
     }
 
     const sipEl = document.getElementById('sip');
-    if(sipEl) sipEl.textContent = (d.wifiConnected && typeof d.ip === 'string' && d.ip && d.ip !== '0.0.0.0') ? d.ip : '(not connected)';
+    if(sipEl) sipEl.textContent = (d.wifiConnected && typeof d.ip === 'string' && d.ip && d.ip !== '0.0.0.0') ? d.ip : tr('sys_not_conn');
 
     const sapEl = document.getElementById('sap');
     if(sapEl) sapEl.textContent = (typeof d.ap_ip === 'string' && d.ap_ip && d.ap_ip !== '0.0.0.0') ? d.ap_ip : '\u2014';
@@ -2780,36 +3233,21 @@ function loadSys(){
     const tsrcEl = document.getElementById('stsrc');
     if(tsrcEl){
       const tsrc = (typeof d.timeSource === 'string' && d.timeSource) ? d.timeSource : 'None';
-      let tsrcStyle = 'color:#C62828';
-      if(tsrc === 'NTP') tsrcStyle = 'color:#2E7D32';
-      else if(tsrc === 'Browser') tsrcStyle = 'color:#1565C0';
-      else if(tsrc === 'DS3231') tsrcStyle = 'color:#7B1FA2';
-      else if(tsrc === 'Internal RTC') tsrcStyle = 'color:#7B1FA2';
-      tsrcEl.style.cssText = 'font-size:13px;font-weight:700;' + tsrcStyle;
-      tsrcEl.textContent = tsrc;
+      const tm = {'NTP':['ts_ntp','#2E7D32'],'Browser':['ts_br','#1565C0'],'DS3231':['ts_ds','#7B1FA2'],'Internal RTC':['ts_in','#7B1FA2'],'None':['ts_none','#C62828']};
+      const tp = tm[tsrc];
+      tsrcEl.style.cssText = 'font-size:13px;font-weight:700;color:' + (tp ? tp[1] : '#C62828');
+      tsrcEl.textContent = tp ? tr(tp[0]) : tsrc;
     }
 
     const sauthEl = document.getElementById('sauth');
     if(sauthEl){
       const auth = (typeof d.authority === 'string' && d.authority) ? d.authority : '';
-      let authLabel = '—';
-      let authStyle = 'color:#C62828';
-      if(auth === 'ntp'){
-        authLabel = (d.authorityStale === true) ? 'NTP (stale)' : 'NTP';
-        authStyle = (d.authorityStale === true) ? 'color:#F9A825' : 'color:#2E7D32';
-      } else if(auth === 'browser'){
-        authLabel = 'Browser';
-        authStyle = 'color:#1565C0';
-      } else if(auth === 'ds3231'){
-        authLabel = 'DS3231';
-        authStyle = 'color:#7B1FA2';
-      } else if(auth === 'internal_rtc'){
-        authLabel = 'Internal RTC';
-        authStyle = 'color:#F9A825';
-      } else if(auth === 'none'){
-        authLabel = 'None';
-        authStyle = 'color:#C62828';
-      }
+      let authLabel = '\u2014', authStyle = 'color:#C62828';
+      if(auth === 'ntp'){ authLabel = tr('ts_ntp') + (d.authorityStale ? ' (' + tr('ts_stale') + ')' : ''); authStyle = d.authorityStale ? 'color:#F9A825' : 'color:#2E7D32'; }
+      else if(auth === 'browser'){ authLabel = tr('ts_br'); authStyle = 'color:#1565C0'; }
+      else if(auth === 'ds3231'){ authLabel = tr('ts_ds'); authStyle = 'color:#7B1FA2'; }
+      else if(auth === 'internal_rtc'){ authLabel = tr('ts_in'); authStyle = 'color:#F9A825'; }
+      else if(auth === 'none'){ authLabel = tr('ts_none'); }
       sauthEl.style.cssText = 'font-size:13px;font-weight:700;' + authStyle;
       sauthEl.textContent = authLabel;
     }
@@ -2822,10 +3260,10 @@ function loadSys(){
       const dstSec = (typeof d.dstOffset === 'number' && isFinite(d.dstOffset)) ? d.dstOffset : 0;
       if(d.dstActive){
         const dstH = Math.round(dstSec/3600*100)/100;
-        dstEl.textContent = '\u{1F31E} ACTIVE (+' + dstH + 'h)';
+        dstEl.textContent = '\u{1F31E} ' + tr('sys_act', dstH);
         dstEl.style.color = '#E65100';
       } else {
-        dstEl.textContent = '\u2744\uFE0F Standard';
+        dstEl.textContent = '\u2744\uFE0F ' + tr('sys_std');
         dstEl.style.color = '#1565C0';
       }
     }
@@ -2859,7 +3297,7 @@ function loadSys(){
       if(d.mdnsStarted){
         smdnsEl.textContent = (typeof d.mdnsHostname === 'string' && d.mdnsHostname) ? d.mdnsHostname + '.local' : '\u2014';
       } else {
-        smdnsEl.textContent = 'Not running';
+        smdnsEl.textContent = tr('sys_mdns_no');
       }
     }
 
@@ -2881,15 +3319,15 @@ function loadSys(){
 
     const sactEl = document.getElementById('sactmode');
     if(sactEl){
-      let modeText = '\u{1F527} Per-Relay';
-      if(d.globalActiveMode === 1) modeText = '\u{1F30D} Global LOW';
-      else if(d.globalActiveMode === 2) modeText = '\u{1F30D} Global HIGH';
+      let modeText = '\u{1F527} ' + tr('sys_per_r');
+      if(d.globalActiveMode === 1) modeText = '\u{1F30D} ' + tr('sys_g_lo');
+      else if(d.globalActiveMode === 2) modeText = '\u{1F30D} ' + tr('sys_g_hi');
       sactEl.textContent = modeText;
     }
 
     const srtcEl = document.getElementById('srtc');
     if(srtcEl){
-      srtcEl.textContent = d.rtcPresent ? '\u2705 Present' : '\u274C Not detected';
+      srtcEl.textContent = d.rtcPresent ? ('\u2705 ' + tr('sys_pres')) : ('\u274C ' + tr('sys_not_det'));
       srtcEl.style.color = d.rtcPresent ? '#2E7D32' : '#C62828';
     }
 
@@ -2918,12 +3356,12 @@ function loadSys(){
 
     const ssyncEl = document.getElementById('ssyncdir');
     if(ssyncEl){
-      ssyncEl.textContent = (typeof d.syncDirection === 'string' && d.syncDirection) ? d.syncDirection : 'Not available';
+      ssyncEl.textContent = (typeof d.syncDirection === 'string' && d.syncDirection) ? d.syncDirection : tr('sys_not_av');
     }
 
     const stawifiEl = document.getElementById('stawifi');
     if(stawifiEl){
-      const staStatus = d.staEnabled ? (d.wifiConnected ? '\u2705 Connected' : '\u26A0\uFE0F Enabled but disconnected') : '\u274C Disabled';
+      const staStatus = d.staEnabled ? (d.wifiConnected ? ('\u2705 ' + tr('wifi_conn')) : ('\u26A0\uFE0F ' + tr('sys_sta_dis'))) : ('\u274C ' + tr('sys_sta_d'));
       stawifiEl.textContent = staStatus;
       if(d.staEnabled && d.wifiConnected) stawifiEl.style.color = '#2E7D32';
       else if(d.staEnabled) stawifiEl.style.color = '#F9A825';
@@ -2939,51 +3377,131 @@ function loadSys(){
     if(el && !el.textContent) el.textContent = '\u2014';
   });
 }
-function saveWebPass(){
-  const a = (document.getElementById('webPass') || {}).value || '';
-  const b = (document.getElementById('webPass2') || {}).value || '';
-  if (a.length < 4 || a.length > 16) { toast('Password must be 4-16 characters', false); return; }
-  if (a !== b) { toast('Passwords do not match', false); return; }
-  if (!/^[A-Za-z0-9]+$/.test(a)) { toast('Letters and numbers only', false); return; }
+function setLang(v){
+  fetch('/api/lang',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lang:v})})
+  .then(r=>r.json()).then(d=>{if(d&&d.success) location.reload(); else toast(tr('failed'),false);})
+  .catch(()=>toast(tr('error'),false));
+}
+function openBox(c){
+  c.closest('label').nextElementSibling.style.display = c.checked ? '' : 'none';
+}
+function postLogin(user, pass, msg){
   fetch('/api/password', {
     method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({password: a})
+    body: JSON.stringify({user: user, password: pass})
   }).then(r=>r.json()).then(d=>{
     if (d && d.success) {
-      toast('Password saved — use username admin');
-      const el = document.getElementById('webPass'); if (el) el.value='';
-      const el2 = document.getElementById('webPass2'); if (el2) el2.value='';
+      toast(tr(msg));
+      document.getElementById('webPass').value = '';
+      document.getElementById('webPass2').value = '';
+      delete document.getElementById('webUser').dataset.edited;
       loadSys();
-    } else toast((d && d.error) || 'Failed', false);
-  }).catch(()=>toast('Error', false));
+    } else toast((d && d.error) || tr('failed'), false);
+  }).catch(()=>toast(tr('error'), false));
+}
+function saveWebPass(){
+  const u = document.getElementById('webUser').value.trim();
+  const a = document.getElementById('webPass').value;
+  const b = document.getElementById('webPass2').value;
+  if (!/^[A-Za-z0-9]{1,16}$/.test(u)) { toast(tr('pw_name_bad'), false); return; }
+  if (a.length < 4 || a.length > 16) { toast(tr('sys_pw_len'), false); return; }
+  if (a !== b) { toast(tr('sys_pw_mm'), false); return; }
+  if (!/^[A-Za-z0-9]+$/.test(a)) { toast(tr('sys_pw_an'), false); return; }
+  postLogin(u, a, 'sys_pw_ok');
 }
 function clearWebPass(){
-  if (!confirm('Disable web password protection?')) return;
-  fetch('/api/password', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({password: ''})
-  }).then(r=>r.json()).then(d=>{
-    if (d && d.success) { toast('Password cleared — UI is open'); loadSys(); }
-    else toast('Failed', false);
-  }).catch(()=>toast('Error', false));
+  if (!confirm(tr('sys_pw_dis_c'))) return;
+  postLogin('', '', 'sys_pw_clrd');
 }
 
 loadSys();
 setInterval(loadSys, 5000);
 
+function restoreBk(inp){
+  const f = inp.files[0];
+  inp.value = '';
+  if(!f || !confirm(tr('bk_confirm'))) return;
+  const fd = new FormData();
+  fd.append('file', f);
+  fetch('/api/restore',{method:'POST',body:fd}).then(r=>r.json()).then(d=>{
+    if(d && d.success){ toast(tr('bk_ok')); setTimeout(()=>location.reload(),15000); }
+    else toast(tr((d && d.error) || 'failed'),false);
+  }).catch(()=>toast(tr('error'),false));
+}
+function updateFw(){
+  const f = document.getElementById('fwFile').files[0];
+  const s = document.getElementById('fwState'), b = document.getElementById('fwBtn');
+  if(!f){ toast(tr('upd_none'),false); return; }
+  if(!confirm(tr('upd_confirm'))) return;
+  const fail = ()=>{ b.disabled = false; s.textContent = tr('upd_bad'); toast(tr('upd_bad'),false); };
+  const fd = new FormData();
+  fd.append('file', f);
+  const x = new XMLHttpRequest();
+  x.open('POST','/api/update');
+  x.upload.onprogress = e=>{ if(e.lengthComputable) s.textContent = tr('upd_run', Math.round(e.loaded/e.total*100)); };
+  x.onload = ()=>{
+    let ok = false;
+    try{ ok = JSON.parse(x.responseText).success; }catch(e){}
+    if(ok){ s.textContent = tr('upd_ok'); toast(tr('upd_ok')); setTimeout(()=>location.reload(),20000); }
+    else fail();
+  };
+  x.onerror = fail;
+  b.disabled = true;
+  x.send(fd);
+}
+
+function ghShow(d){
+  document.getElementById('ghVer').textContent = tr('gh_ver', d.version);
+  const k = ['', 'gh_checking', 'gh_current', 'gh_new', 'gh_norel', 'gh_off', 'gh_fail'][d.state];
+  document.getElementById('ghState').textContent = k ? tr(k, d.latest) : '';
+  const b = document.getElementById('ghInst');
+  b.style.display = d.state === 3 ? '' : 'none';
+  b.dataset.v = d.latest;
+  document.getElementById('ghBadge').textContent = d.state === 3 ? '\u2014 ' + tr('gh_new', d.latest) : '';
+}
+function ghLoad(){
+  fetch('/api/github').then(r=>r.json()).then(d=>{
+    ghShow(d);
+    if(d.state === 1) setTimeout(ghLoad, 2000);
+  }).catch(()=>{});
+}
+function ghCheck(){
+  fetch('/api/github/check',{method:'POST'}).then(()=>ghLoad()).catch(()=>toast(tr('error'),false));
+}
+function ghInstall(){
+  const b = document.getElementById('ghInst'), s = document.getElementById('ghState');
+  if(!confirm(tr('gh_confirm', b.dataset.v))) return;
+  const fail = ()=>{ b.disabled = false; s.textContent = tr('gh_badinst'); toast(tr('gh_badinst'),false); };
+  b.disabled = true;
+  s.textContent = tr('gh_running');
+  fetch('/api/github/install',{method:'POST'}).then(r=>r.json()).then(d=>{
+    if(d && d.success){ s.textContent = tr('upd_ok'); toast(tr('upd_ok')); setTimeout(()=>location.reload(),20000); }
+    else fail();
+  }).catch(fail);
+}
+ghLoad();
+
+function rollbackFw(){
+  if(!confirm(tr('upd_back_c'))) return;
+  fetch('/api/rollback',{method:'POST'}).then(r=>r.json()).then(d=>{
+    if(d && d.success){ toast(tr('upd_back_ok')); setTimeout(()=>location.reload(),20000); }
+    else toast(tr('upd_back_no'),false);
+  }).catch(()=>toast(tr('error'),false));
+}
+
 function rst(){
-  if(!confirm('Verify all services without restarting? This will check WiFi, web server, DNS, and mDNS.'))return;
+  if(!confirm(tr('sys_vfy_c')))return;
   fetch('/api/reset',{method:'POST'}).then(r=>r.json()).then(d=>{
-    if(d && d.success)toast('Services verified!');
-    else toast('Verification failed',false);
-  }).catch(()=>toast('Error',false));
+    if(d && d.success)toast(tr('sys_vfy_ok'));
+    else toast(tr('sys_vfy_fail'),false);
+  }).catch(()=>toast(tr('error'),false));
 }
 
 function fct(){
-  if(!confirm('FACTORY RESET \u2014 ALL settings will be erased. Continue?'))return;
+  if(!confirm(tr('sys_fct_c')))return;
   fetch('/api/factory-reset',{method:'POST'}).then(r=>r.json()).then(d=>{
-    if(d && d.success)toast('Factory reset complete');
-    else toast('Reset failed',false);
+    if(d && d.success)toast(tr('sys_fct_ok'));
+    else toast(tr('failed'),false);
   }).catch(()=>{});
   setTimeout(()=>window.location.reload(),15000);
 }
@@ -2995,7 +3513,7 @@ function fct(){
 const char sensor_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sensors</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -3005,19 +3523,34 @@ const char sensor_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/gpio">GPIO</a>
 <a href="/rename">Rename</a>
 <a href="/sensors" class="cur">Sensors</a><a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">Sensors</p>
+<p class="ptitle" data-i18n="sens_title">Sensors</p>
 <div class="card fcrd" style="max-width:900px">
-<label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;font-weight:600;color:#607D8B;cursor:pointer"><input type="checkbox" id="showHiddenSensors" onchange="render()" style="width:auto"> Show hidden sensors</label>
+<label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;font-weight:600;color:#607D8B;cursor:pointer"><input type="checkbox" id="showHiddenSensors" onchange="render()" style="width:auto"> <span data-i18n="sens_show_hid">Show hidden sensors</span></label>
 <div id="sensorList"></div>
 </div>
+<div class="card" style="max-width:900px">
+<p style="font-weight:600;margin-bottom:8px;font-size:14px" data-i18n="spi_title">SPI sensor wiring</p>
+<div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:12px">
+<tr><th style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left" data-i18n="spi_pin">LilyGO pin</th><th style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">MAX31865</th><th style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">MCP3008</th></tr>
+<tr><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">3V</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">VIN</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">VDD, VREF</td></tr>
+<tr><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">GND</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">GND</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">AGND, DGND</td></tr>
+<tr><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">12</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">CLK</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">CLK</td></tr>
+<tr><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">11</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">SDI</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">DIN</td></tr>
+<tr><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">13</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">SDO</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">DOUT</td></tr>
+<tr><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">10</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">CS</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">—</td></tr>
+<tr><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">3</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">—</td><td style="padding:5px 10px;border:1px solid #E3E8EF;text-align:left">CS</td></tr>
+</table></div>
+<small style="display:block;margin-top:8px;color:#90A4AE;font-size:11px" data-i18n="spi_note">Voltage inputs must stay between 0 and 3.3 V.</small>
+</div>
 </main>
+<style>.pwbox{background:#fff;border:1px solid #CFD8DC;border-radius:8px;padding:12px;margin-bottom:10px;font-size:12px;color:#607D8B}.pwcal{background:#F0F7FF;border-color:#90CAF9}.pwhdr{font-size:14px;font-weight:700;color:#1A1A2E;margin-bottom:10px}.pwrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px;margin-bottom:6px;border:1px solid #E3E8EF;border-radius:6px;background:#fff}.pwrow b{color:#1A1A2E}#pwmBox>.pwrow:only-child{margin:0}.pwrow select,.pwrow input[type=number],.pwrow input[type=time]{padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;background:#fff;color:#1A1A2E;max-width:100%}.pwrow input[type=number]{width:80px}.pwgrid{display:grid;grid-template-columns:auto auto auto auto;justify-content:start;gap:6px 12px;align-items:center}@media(max-width:600px){.pwgrid{grid-template-columns:auto auto auto}.pwgrid>span:nth-child(4),.pwgrid>span:nth-child(8){display:none}.pwfreq{grid-column:1/-1}}</style>
 <div id="toast"></div>
 <script>
 function toast(m,ok=true){const t=document.getElementById('toast');t.textContent=m;t.className='show '+(ok?'ok':'er');clearTimeout(t._t);t._t=setTimeout(()=>t.className='',3000);}
@@ -3062,7 +3595,7 @@ function render() {
         const isHidden = s.hidden;
         if(isHidden && !showHidden) return;
         const dimStyle = isHidden ? 'opacity:0.4;' : '';
-        const hideLabel = isHidden ? 'Show' : 'Hide';
+        const hideLabel = escapeHtml(tr(isHidden ? 'show' : 'hide'));
         const hideBtnClass = isHidden ? 'bon-b' : 'boff-b';
         const valueColor = s.value === 'HIGH' ? '#2E7D32' : (s.value === 'LOW' ? '#C62828' : '#607D8B');
         const displayVal = s.valueDisplay || s.value || '?';
@@ -3072,41 +3605,152 @@ function render() {
         const scaledHighVal = (typeof s.scaledHigh === 'number') ? s.scaledHigh : 1;
         const unitVal = s.unit || '';
         html += '<div style="display:flex;align-items:center;gap:10px;padding:10px;border:1px solid #E3E8EF;border-radius:7px;margin-bottom:6px;background:#FAFAFA">'
-            + '<span style="font-weight:700;min-width:140px;cursor:pointer;padding:2px 4px;border-radius:4px;' + dimStyle + '" ondblclick="editName(' + i + ')" id="name_' + i + '" title="Double-click to rename">' + escapeHtml(s.name) + '</span>'
+            + '<span style="font-weight:700;min-width:140px;cursor:pointer;padding:2px 4px;border-radius:4px;' + dimStyle + '" ondblclick="editName(' + i + ')" id="name_' + i + '" title="' + escapeHtml(tr('rel_dbl')) + '">' + escapeHtml(s.name) + '</span>'
             + '<span style="flex:1;font-size:12px;color:#607D8B;' + dimStyle + '">' + s.typeStr + ' <strong>' + s.pinLabel + '</strong></span>'
             + '<span id="val_' + i + '" style="flex:1;font-size:14px;font-weight:700;color:' + valueColor + ';' + dimStyle + '">' + escapeHtml(displayVal) + '</span>'
-            + '<label style="font-size:11px;white-space:nowrap"><input type="checkbox" style="width:auto" ' + (disp[i] === '1' ? 'checked' : '') + ' onchange="setDisp(' + i + ',this.checked)"> Display</label>'
-            + '<button class="btn baut" onclick="toggleCal(' + i + ')" style="padding:5px 10px;font-size:11px" title="Calibrate">&#x2699;</button>'
+            + '<label style="font-size:11px;white-space:nowrap"><input type="checkbox" style="width:auto" ' + (disp[i] === '1' ? 'checked' : '') + ' onchange="setDisp(' + i + ',this.checked)"> ' + escapeHtml(tr('sens_disp')) + '</label>'
+            + '<button class="btn baut" onclick="toggleCal(' + i + ')" style="padding:5px 10px;font-size:11px" title="' + escapeHtml(tr('sens_cal')) + '">&#x2699;</button>'
             + '<button class="btn ' + hideBtnClass + '" onclick="toggleHide(' + i + ')" style="padding:5px 10px;font-size:11px">' + hideLabel + '</button>'
             + '</div>'
-            + '<div id="cal_' + i + '" style="display:' + (calOpen === i ? 'block' : 'none') + ';padding:12px;background:#F0F7FF;border:1px solid #90CAF9;border-radius:7px;margin-bottom:8px">'
+            + '<div id="cal_' + i + '" style="display:' + (calOpen === i ? 'block' : 'none') + ';margin-bottom:8px">'
+            + '<div class="pwbox pwcal"><div class="pwhdr">' + escapeHtml(tr('pwmo_cal')) + '</div>'
             + '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:8px">'
-            + '<label style="font-size:11px;color:#607D8B;font-weight:600">RAW LOW'
+            + '<label style="font-size:11px;color:#607D8B;font-weight:600">' + escapeHtml(tr('sens_rl'))
             + '<input id="rl_' + i + '" type="number" step="any" value="' + rawLowVal + '" style="width:100%;padding:5px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:13px;margin-top:3px;box-sizing:border-box">'
             + '</label>'
-            + '<label style="font-size:11px;color:#607D8B;font-weight:600">RAW HIGH'
+            + '<label style="font-size:11px;color:#607D8B;font-weight:600">' + escapeHtml(tr('sens_rh'))
             + '<input id="rh_' + i + '" type="number" step="any" value="' + rawHighVal + '" style="width:100%;padding:5px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:13px;margin-top:3px;box-sizing:border-box">'
             + '</label>'
-            + '<label style="font-size:11px;color:#607D8B;font-weight:600">UNIT'
+            + '<label style="font-size:11px;color:#607D8B;font-weight:600">' + escapeHtml(tr('sens_un'))
             + '<input id="un_' + i + '" type="text" maxlength="7" value="' + escapeHtml(unitVal) + '" placeholder="%" style="width:100%;padding:5px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:13px;margin-top:3px;box-sizing:border-box">'
             + '</label>'
-            + '<label style="font-size:11px;color:#607D8B;font-weight:600">SCALED LOW'
+            + '<label style="font-size:11px;color:#607D8B;font-weight:600">' + escapeHtml(tr('sens_sl'))
             + '<input id="sl_' + i + '" type="number" step="any" value="' + scaledLowVal + '" style="width:100%;padding:5px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:13px;margin-top:3px;box-sizing:border-box">'
             + '</label>'
-            + '<label style="font-size:11px;color:#607D8B;font-weight:600">SCALED HIGH'
+            + '<label style="font-size:11px;color:#607D8B;font-weight:600">' + escapeHtml(tr('sens_sh'))
             + '<input id="sh_' + i + '" type="number" step="any" value="' + scaledHighVal + '" style="width:100%;padding:5px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:13px;margin-top:3px;box-sizing:border-box">'
             + '</label>'
             + '<div style="display:flex;align-items:flex-end;gap:6px">'
-            + '<button class="btn bon-b" onclick="saveCal(' + i + ')" style="padding:8px 14px;font-size:12px;flex:1">Save</button>'
-            + '<button class="btn baut" onclick="closeCal(' + i + ')" style="padding:8px 14px;font-size:12px;flex:1">Close</button>'
+            + '<button class="btn bon-b" onclick="saveCal(' + i + ')" style="padding:8px 14px;font-size:12px;flex:1">' + escapeHtml(tr('save')) + '</button>'
+            + '<button class="btn baut" onclick="closeCal(' + i + ')" style="padding:8px 14px;font-size:12px;flex:1">' + escapeHtml(tr('close')) + '</button>'
             + '</div>'
             + '</div>'
-            + '<small style="display:block;color:#607D8B;font-size:11px">Maps raw LOW to scaled low, raw HIGH to scaled high. Invert by making scaled low greater than scaled high. Unit is display-only.</small>'
+            + '<small style="display:block;color:#607D8B;font-size:11px">' + escapeHtml(tr('sens_cal_h')) + '</small>'
+            + '</div>'
+            + pwmBox(i)
             + '</div>';
     });
-    if (!html) html = '<div style="text-align:center;padding:20px;color:#90A4AE">No visible sensors.</div>';
+    if (!html) html = '<div style="text-align:center;padding:20px;color:#90A4AE">' + escapeHtml(tr('sens_none')) + '</div>';
     list.innerHTML = html;
 }
+
+// ---- PWM output (GPIO 44), shown in each sensor's settings ----
+let pwm = null, pwmDraft = null, pwmFor = -1;
+const pwmHM = m => String(Math.floor(m/60)).padStart(2,'0') + ':' + String(m%60).padStart(2,'0');
+
+function pwmLoad() {
+    return fetch('/api/pwm').then(r=>r.json()).then(d=>{ pwm = d; }).catch(()=>{});
+}
+pwmLoad().then(()=>{ if(calOpen !== -1) render(); });
+
+function pwmStart(i) {
+    const mine = pwm.sensor === i;
+    pwmFor = i;
+    pwmDraft = Object.assign({}, pwm, { on: mine ? pwm.on : 0, sensor: i, from: pwmHM(pwm.from), to: pwmHM(pwm.to) });
+    if (!mine) Object.assign(pwmDraft, { x1: 0, p1: 0, x2: 3, p2: 100 });
+}
+
+// redraw only the PWM box, so typed calibration values stay
+function pwmRefresh() {
+    const e = document.getElementById('pwmBox');
+    if (e) e.outerHTML = pwmBox(calOpen);
+}
+
+function pwmSet(key, val) {
+    pwmDraft[key] = val;
+    // unticking switches a running output off at once (there is no Save button then)
+    if (key === 'on' && !val && pwm.on && pwm.sensor === pwmDraft.sensor) pwmSwitchOff();
+    if (key === 'on' || key === 'mode' || key === 'gop') pwmRefresh();
+}
+
+function pwmSwitchOff() {
+    const d = Object.assign({}, pwm, { on: 0 });
+    delete d.duty;
+    const undo = () => { toast(tr('failed'), false); pwmDraft.on = 1; pwmRefresh(); };
+    fetch('/api/pwm', { method: 'POST', body: new URLSearchParams(d) }).then(r=>{
+        if (!r.ok) { undo(); return; }
+        pwm.on = 0;
+        toast(tr('saved'));
+    }).catch(undo);
+}
+
+function pwmBox(i) {
+    if (!pwm || calOpen !== i) return '';      // only the open panel
+    if (pwmFor !== i) pwmStart(i);
+    const d = pwmDraft, mode = +d.mode, op = +d.gop;
+    const t = (k, a) => escapeHtml(tr(k, a));
+    const num = (k, step) => '<input type="number" step="' + (step||'any') + '" value="' + d[k] + '" onchange="pwmSet(\'' + k + '\',this.value)">';
+    const opt = (v, cur, txt) => '<option value="' + v + '"' + (+cur === v ? ' selected' : '') + '>' + txt + '</option>';
+    const unit = s => escapeHtml((s && s.unit) || '');
+    let h = '<div class="pwbox" id="pwmBox">';
+    if (+d.on && pwm.on && pwm.sensor !== i)
+        h += '<div style="font-size:11px;color:#E65100;margin-bottom:5px">' + t('pwmo_moved', (sensors[pwm.sensor]||{}).name || '') + '</div>';
+    // one sentence: run the output ... always / when a sensor value ... / daily
+    h += '<div class="pwrow"><input type="checkbox" style="width:auto" ' + (+d.on ? 'checked' : '') + ' onchange="pwmSet(\'on\',this.checked?1:0)">'
+        + '<b>' + t('pwmo_run') + '</b>';
+    if (!+d.on) return h + '</div></div>';       // nothing else until ticked
+    h += '<select onchange="pwmSet(\'mode\',this.value)">'
+        + [0,1,2].map(m => opt(m, mode, t('pwmo_m' + m))).join('') + '</select>';
+    if (mode === 1) {
+        const own = tr('pwmo_ops');
+        const words = own.indexOf('|') > 0 ? own.split('|') : [0,1,2,3,4,5,6,7,8,9].map(k => tr('op_' + k));
+        h += t('pwmo_valof') + '<select onchange="pwmSet(\'gs\',this.value)">'
+            + sensors.map((s, k) => (s.hidden && k !== +d.gs) ? '' : opt(k, d.gs, escapeHtml(s.name + ' (' + s.typeStr + ' ' + (s.pinLabel||'') + ')'))).join('') + '</select>'
+            + '<select onchange="pwmSet(\'gop\',this.value)">' + words.map((w, k) => opt(k, op, escapeHtml(w))).join('') + '</select>';
+        if (op !== 0 && op !== 1 && op !== 9) h += num('g1');
+        if (op === 8) h += t('and_w') + num('g2');
+        if (op !== 0 && op !== 1 && op !== 9) h += unit(sensors[+d.gs]);
+        const end = tr(op === 8 ? 'pwmo_end8' : 'pwmo_end');
+        if (end !== '-') h += ' ' + escapeHtml(end);
+    }
+    if (mode === 2) {
+        const tm = k => '<input type="time" value="' + d[k] + '" onchange="pwmSet(\'' + k + '\',this.value)">';
+        h += t('pwmo_from') + tm('from') + t('pwmo_to') + tm('to');
+    }
+    const u = unit(sensors[i]);
+    h += '</div><div class="pwrow"><div class="pwgrid">'
+        + '<span></span><span>' + t('pwm_val') + ' (' + escapeHtml(sensors[i].name) + ')</span><span>PWM</span><span></span>'
+        + '<span>' + t('pwm_lo') + '</span><span>' + num('x1') + ' ' + u + '</span><span>' + num('p1') + ' %</span><span></span>'
+        + '<span>' + t('pwm_hi') + '</span><span>' + num('x2') + ' ' + u + '</span><span>' + num('p2') + ' %</span>'
+        + '<span class="pwfreq">' + t('pwmo_freq') + ' ' + num('f', 1) + ' Hz</span></div></div>'
+        + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0">'
+        + '<button type="button" class="btn bsave" onclick="pwmSave()" style="width:auto;margin:0;padding:8px 14px">' + t('pwmo_save') + '</button>'
+        + '<span id="pwmNow">' + (pwm.sensor === i ? t('pwmo_now', pwm.duty) : '') + '</span></div>'
+        + '<small style="display:block;color:#90A4AE;font-size:11px">' + t('pwmo_hint') + '</small></div>';
+    return h;
+}
+
+function pwmSave() {
+    const mins = v => { const p = String(v).split(':'); return (+p[0]||0)*60 + (+p[1]||0); };
+    const d = Object.assign({}, pwmDraft, { from: mins(pwmDraft.from), to: mins(pwmDraft.to) });
+    delete d.duty;
+    // switched off here while another sensor owns the pin: leave that one alone
+    if (!+d.on && pwm.on && pwm.sensor !== d.sensor) { toast(tr('pwmo_moved', (sensors[pwm.sensor]||{}).name || ''), false); return; }
+    fetch('/api/pwm', { method: 'POST', body: new URLSearchParams(d) }).then(r=>{
+        if (!r.ok) { toast(tr(r.status === 400 ? 'pwmo_bad' : 'failed'), false); return; }
+        toast(tr('saved'));
+        pwmLoad().then(()=>{ pwmFor = -1; render(); });
+    }).catch(()=>toast(tr('error'), false));
+}
+
+setInterval(()=>{
+    if (calOpen === -1 || !pwm) return;
+    fetch('/api/pwm').then(r=>r.json()).then(d=>{
+        pwm = d;
+        const e = document.getElementById('pwmNow');
+        if (e) e.textContent = d.sensor === calOpen ? tr('pwmo_now', d.duty) : '';
+    }).catch(()=>{});
+}, 2000);
 
 var disp = '';
 fetch('/api/display-sensors').then(r => r.text()).then(t => { disp = t; render(); });
@@ -3143,11 +3787,11 @@ function saveCal(i) {
     };
     if (isNaN(payload.rawLow) || isNaN(payload.rawHigh) ||
         isNaN(payload.scaledLow) || isNaN(payload.scaledHigh)) {
-        toast('All numeric fields must be valid numbers', false);
+        toast(tr('sens_cal_num'), false);
         return;
     }
     if (Math.abs(payload.rawHigh - payload.rawLow) < 1e-6) {
-        toast('Raw high must differ from raw low', false);
+        toast(tr('sens_cal_diff'), false);
         return;
     }
     fetch('/api/sensor/calibrate', {
@@ -3156,16 +3800,16 @@ function saveCal(i) {
         body: JSON.stringify(payload)
     }).then(r => r.json()).then(d => {
         if (d.success) {
-            toast('Calibration saved');
+            toast(tr('sens_cal_ok'));
             calOpen = -1;
             fetch('/api/sensors').then(r=>r.json()).then(d2=>{
                 if (Array.isArray(d2)) sensors = d2;
                 render();
             }).catch(()=>render());
         } else {
-            toast('Failed: ' + (d.error || ''), false);
+            toast(tr('failed') + ': ' + (d.error || ''), false);
         }
-    }).catch(() => toast('Error saving calibration', false));
+    }).catch(() => toast(tr('sens_cal_err'), false));
 }
 
 function toggleHide(i) {
@@ -3177,12 +3821,12 @@ function toggleHide(i) {
         body: JSON.stringify({index: i, hidden: !cur})
     }).then(r=>r.json()).then(d=>{
         if(d.success) {
-            toast(!cur ? 'Sensor hidden' : 'Sensor shown');
+            toast(tr(!cur ? 'sens_hid' : 'sens_shn'));
             loadSensors();
         } else {
-            toast('Failed: '+(d.error||''), false);
+            toast(tr('failed') + ': ' + (d.error||''), false);
         }
-    }).catch(()=>toast('Error', false));
+    }).catch(()=>toast(tr('error'), false));
 }
 
 function editName(i) {
@@ -3246,12 +3890,12 @@ function saveName(i, newName) {
             editSuppressBlur = false;
             editingSensor = -1;
             editingInput = null;
-            toast('Name saved');
+            toast(tr('t_name_ok'));
         } else {
-            toast('Failed: '+(d.error||''), false);
+            toast(tr('failed') + ': ' + (d.error||''), false);
             cancelEdit();
         }
-    }).catch(()=>{ toast('Error', false); cancelEdit(); });
+    }).catch(()=>{ toast(tr('error'), false); cancelEdit(); });
 }
 
 function tick(){
@@ -3283,7 +3927,7 @@ setInterval(loadSensors, 2000);
 const char rename_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rename Relays</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -3293,56 +3937,56 @@ const char rename_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/gpio">GPIO</a>
 <a href="/rename" class="cur">Rename</a>
 <a href="/sensors">Sensors</a><a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
 <div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<p class="ptitle">Rename Relays</p>
+<p class="ptitle" data-i18n="ren_relays">Rename Relays</p>
 <div class="card fcrd">
 <table style="width:100%;border-collapse:collapse">
 <thead>
 <tr>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">Original Name</th>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">Current Name</th>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">New Name</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_orig">Original Name</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_cur">Current Name</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_new">New Name</th>
 </tr>
 </thead>
 <tbody id="rows"></tbody>
 </table>
-<button type="button" class="btn bsave" id="saveBtn" onclick="saveAll()" style="margin-top:14px">&#x1F4BE; Save All Names</button>
+<button type="button" class="btn bsave" id="saveBtn" onclick="saveAll()" style="margin-top:14px">&#x1F4BE; <span data-i18n="ren_s_rel">Save All Names</span></button>
 </div>
 
-<p class="ptitle" style="margin-top:24px">Rename Buttons</p>
+<p class="ptitle" style="margin-top:24px" data-i18n="ren_btns">Rename Buttons</p>
 <div class="card fcrd">
 <table style="width:100%;border-collapse:collapse">
 <thead>
 <tr>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">Button</th>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">Current Name</th>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">New Name</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_btn">Button</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_cur">Current Name</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_new">New Name</th>
 </tr>
 </thead>
 <tbody id="buttonRows"></tbody>
 </table>
-<button type="button" class="btn bsave" id="saveButtonBtn" onclick="saveAllButtons()" style="margin-top:14px">&#x1F4BE; Save All Button Names</button>
+<button type="button" class="btn bsave" id="saveButtonBtn" onclick="saveAllButtons()" style="margin-top:14px">&#x1F4BE; <span data-i18n="ren_s_btn">Save All Button Names</span></button>
 </div>
 
-<p class="ptitle" style="margin-top:24px">Rename Sensors</p>
+<p class="ptitle" style="margin-top:24px" data-i18n="ren_sens">Rename Sensors</p>
 <div class="card fcrd">
 <table style="width:100%;border-collapse:collapse">
 <thead>
 <tr>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">Sensor</th>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">Current Name</th>
-<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase">New Name</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_sens_c">Sensor</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_cur">Current Name</th>
+<th style="text-align:left;padding:8px 4px;border-bottom:1px solid #CFD8DC;font-size:11px;color:#607D8B;text-transform:uppercase" data-i18n="ren_new">New Name</th>
 </tr>
 </thead>
 <tbody id="sensorRows"></tbody>
 </table>
-<button type="button" class="btn bsave" id="saveSensorBtn" onclick="saveAllSensors()" style="margin-top:14px">&#x1F4BE; Save All Sensor Names</button>
+<button type="button" class="btn bsave" id="saveSensorBtn" onclick="saveAllSensors()" style="margin-top:14px">&#x1F4BE; <span data-i18n="ren_s_sens">Save All Sensor Names</span></button>
 </div>
 </main>
 <div id="toast"></div>
@@ -3360,7 +4004,7 @@ function load(){
     const tbody = document.getElementById('rows');
     tbody.innerHTML = '';
         if(d.length === 0){
-      tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;padding:20px;color:#90A4AE">No relays configured</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;padding:20px;color:#90A4AE">' + window.tr('ren_no_rel') + '</td></tr>';
       return;
     }
     d.forEach((r, i) => {
@@ -3368,17 +4012,17 @@ function load(){
       const tr = document.createElement('tr');
       const tdOrig = document.createElement('td');
       tdOrig.style.cssText = 'padding:8px 4px;border-bottom:1px solid #ECEFF1;color:#607D8B;font-size:12px';
-      tdOrig.textContent = 'Relay ' + (i + 1);
+      tdOrig.textContent = window.tr('relay_n', i + 1);
       const tdCur = document.createElement('td');
       tdCur.style.cssText = 'padding:8px 4px;border-bottom:1px solid #ECEFF1;font-weight:600';
-      tdCur.textContent = (r && r.name) || ('Relay ' + (i + 1));
+      tdCur.textContent = (r && r.name) || window.tr('relay_n', i + 1);
       const tdNew = document.createElement('td');
       tdNew.style.cssText = 'padding:8px 4px;border-bottom:1px solid #ECEFF1';
       const input = document.createElement('input');
       input.type = 'text';
       input.id = 'name_' + i;
       input.maxLength = 15;
-      input.placeholder = 'New name...';
+      input.placeholder = window.tr('ren_ph');
       input.addEventListener('input', () => { input.value = clampUtf8(input.value, 15); });
       input.style.cssText = 'width:100%;padding:7px 10px;border:1px solid #CFD8DC;border-radius:5px;font-size:13px;box-sizing:border-box';
       tdNew.appendChild(input);
@@ -3387,7 +4031,7 @@ function load(){
       tr.appendChild(tdNew);
       tbody.appendChild(tr);
     });
-  }).catch(()=>toast('Load error', false));
+  }).catch(()=>toast(tr('t_load_err'), false));
 }
 
 function saveAll(){
@@ -3401,11 +4045,11 @@ function saveAll(){
     }
   });
   if(updates.length === 0){
-    toast('No changes to save');
+    toast(tr('ren_no_chg'));
     return;
   }
   const btn = document.getElementById('saveBtn');
-  if(btn){ btn.disabled = true; btn.textContent = 'Saving...'; }
+  if(btn){ btn.disabled = true; btn.textContent = tr('saving'); }
   Promise.all(updates.map(u =>
     fetch('/api/relay/name', {
       method: 'POST',
@@ -3413,17 +4057,17 @@ function saveAll(){
       body: JSON.stringify(u)
     }).then(r => r.json())
   )).then(results => {
-    if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save All Names'; }
+    if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ren_s_rel'); }
     const ok = results.every(r => r && r.success);
     if(ok){
-      toast(updates.length + ' name' + (updates.length>1?'s':'') + ' saved!');
+      toast(tr('ren_saved_n', updates.length));
       load();
     } else {
-      toast('Some names failed to save', false);
+      toast(tr('ren_some_fail'), false);
     }
   }).catch(() => {
-    if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save All Names'; }
-    toast('Error saving', false);
+    if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ren_s_rel'); }
+    toast(tr('error'), false);
   });
 }
 
@@ -3436,7 +4080,7 @@ function loadSensorTable() {
     if(!tbody) return;
     tbody.innerHTML = '';
     if(d.length === 0){
-      tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;padding:20px;color:#90A4AE">No sensors configured</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;padding:20px;color:#90A4AE">' + window.tr('ren_no_sens') + '</td></tr>';
       return;
     }
     d.forEach((s, i) => {
@@ -3447,14 +4091,14 @@ function loadSensorTable() {
       td1.textContent = s.typeStr + ' ' + s.pinLabel;
       const td2 = document.createElement('td');
       td2.style.cssText = 'padding:8px 4px;border-bottom:1px solid #ECEFF1;font-weight:600';
-      td2.textContent = s.name || ('Sensor ' + (i + 1));
+      td2.textContent = s.name || window.tr('ren_sensor_n', i + 1);
       const td3 = document.createElement('td');
       td3.style.cssText = 'padding:8px 4px;border-bottom:1px solid #ECEFF1';
       const input = document.createElement('input');
       input.type = 'text';
       input.id = 'sname_' + i;
       input.maxLength = 15;
-      input.placeholder = 'New name...';
+      input.placeholder = window.tr('ren_ph');
       input.addEventListener('input', () => { input.value = clampUtf8(input.value, 15); });
       input.style.cssText = 'width:100%;padding:7px 10px;border:1px solid #CFD8DC;border-radius:5px;font-size:13px;box-sizing:border-box';
       td3.appendChild(input);
@@ -3463,7 +4107,7 @@ function loadSensorTable() {
       tr.appendChild(td3);
       tbody.appendChild(tr);
     });
-  }).catch(()=>toast('Sensor load error', false));
+  }).catch(()=>toast(tr('t_load_err'), false));
 }
 
 function saveAllSensors() {
@@ -3476,9 +4120,9 @@ function saveAllSensors() {
       updates.push({index: i, name: v});
     }
   });
-  if(updates.length === 0){ toast('No sensor changes to save'); return; }
+  if(updates.length === 0){ toast(tr('ren_no_chg')); return; }
   const btn = document.getElementById('saveSensorBtn');
-  if(btn){ btn.disabled = true; btn.textContent = 'Saving...'; }
+  if(btn){ btn.disabled = true; btn.textContent = tr('saving'); }
   Promise.all(updates.map(u =>
     fetch('/api/sensor/name', {
       method: 'POST',
@@ -3486,17 +4130,17 @@ function saveAllSensors() {
       body: JSON.stringify(u)
     }).then(r => r.json())
   )).then(results => {
-    if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save All Sensor Names'; }
+    if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ren_s_sens'); }
     const ok = results.every(r => r && r.success);
     if(ok){
-      toast(updates.length + ' sensor name' + (updates.length>1?'s':'') + ' saved!');
+      toast(tr('ren_saved_n', updates.length));
       loadSensorTable();
     } else {
-      toast('Some sensor names failed', false);
+      toast(tr('ren_some_fail'), false);
     }
   }).catch(() => {
-    if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save All Sensor Names'; }
-    toast('Error saving sensor names', false);
+    if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ren_s_sens'); }
+    toast(tr('error'), false);
   });
 }
 
@@ -3516,7 +4160,7 @@ function loadButtonTable() {
       const tr = document.createElement('tr');
       const td1 = document.createElement('td');
       td1.style.cssText = 'padding:8px 4px;border-bottom:1px solid #ECEFF1;color:#607D8B;font-size:12px';
-      td1.textContent = 'Button ' + (i + 1) + ' (MCP1 ' + b.pin + ')';
+      td1.textContent = window.tr('btn_n', i + 1) + ' (MCP2 ' + b.pin + ')';
       const td2 = document.createElement('td');
       td2.style.cssText = 'padding:8px 4px;border-bottom:1px solid #ECEFF1;font-weight:600';
       td2.textContent = b.name;
@@ -3526,7 +4170,7 @@ function loadButtonTable() {
       input.type = 'text';
       input.id = 'bname_' + i;
       input.maxLength = 15;
-      input.placeholder = 'New name...';
+      input.placeholder = window.tr('ren_ph');
       input.addEventListener('input', () => { input.value = clampUtf8(input.value, 15); });
       input.style.cssText = 'width:100%;padding:7px 10px;border:1px solid #CFD8DC;border-radius:5px;font-size:13px;box-sizing:border-box';
       td3.appendChild(input);
@@ -3535,7 +4179,7 @@ function loadButtonTable() {
       tr.appendChild(td3);
       tbody.appendChild(tr);
     });
-  }).catch(()=>toast('Button load error', false));
+  }).catch(()=>toast(tr('t_load_err'), false));
 }
 
 function saveAllButtons() {
@@ -3548,9 +4192,9 @@ function saveAllButtons() {
       updates.push({index: i, name: v});
     }
   });
-  if(updates.length === 0){ toast('No button changes to save'); return; }
+  if(updates.length === 0){ toast(tr('ren_no_chg')); return; }
   const btn = document.getElementById('saveButtonBtn');
-  if(btn){ btn.disabled = true; btn.textContent = 'Saving...'; }
+  if(btn){ btn.disabled = true; btn.textContent = tr('saving'); }
   Promise.all(updates.map(u =>
     fetch('/api/button/name', {
       method: 'POST',
@@ -3558,17 +4202,17 @@ function saveAllButtons() {
       body: JSON.stringify(u)
     }).then(r => r.json())
   )).then(results => {
-    if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save All Button Names'; }
+    if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ren_s_btn'); }
     const ok = results.every(r => r && r.success);
     if(ok){
-      toast(updates.length + ' button name' + (updates.length>1?'s':'') + ' saved!');
+      toast(tr('ren_saved_n', updates.length));
       loadButtonTable();
     } else {
-      toast('Some button names failed', false);
+      toast(tr('ren_some_fail'), false);
     }
   }).catch(() => {
-    if(btn){ btn.disabled = false; btn.innerHTML = '&#x1F4BE; Save All Button Names'; }
-    toast('Error saving button names', false);
+    if(btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE ' + tr('ren_s_btn'); }
+    toast(tr('error'), false);
   });
 }
 
@@ -3577,23 +4221,14 @@ loadButtonTable();
 loadSensorTable();
 </script></body></html>)raw";
 
+
 // =============================================================================
-//  HELP PAGE
+//  BUTTON SETTINGS PAGE
 // =============================================================================
-const char help_html[] PROGMEM = R"raw(<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Help</title>
-<link rel="stylesheet" href="/style.css">
-<style>
-.help-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-@media(max-width:900px){.help-grid{grid-template-columns:1fr}}
-.help-card h2{font-size:15px;color:#1565C0;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #E3E8EF}
-.help-card ul{margin:0 0 10px 18px;padding:0}
-.help-card li{margin-bottom:6px;font-size:13px;line-height:1.45}
-.help-card p{font-size:13px;line-height:1.5;margin-bottom:8px;color:#37474F}
-.help-card .tag{display:inline-block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:#1565C0;background:#E3F2FD;padding:2px 8px;border-radius:10px;margin-bottom:8px}
-</style>
-</head><body>
+const char button_html[] PROGMEM = R"raw(<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Button</title>
+<link rel="stylesheet" href="/style.css"><script src="/lang.js"></script></head><body>
 <header>
 <nav>
 <a href="/">Relays</a>
@@ -3604,302 +4239,65 @@ const char help_html[] PROGMEM = R"raw(<!DOCTYPE html>
 <a href="/rename">Rename</a>
 <a href="/sensors">Sensors</a>
 <a href="/system">System</a>
-<a href="/help#quickstart">Intro</a>
+<a href="/help#intro">Intro</a><a href="/help#quickstart">Quickstart</a>
 <a href="/help#info">Info</a>
 <a href="/help#about">About</a>
 </nav>
-<div class="hdr-r"><span class="dot wd"></span><span class="dot td"></span>&nbsp;<span id="clk">--:--:--</span><span id="date" style="font-size:11px;opacity:.85;margin-left:6px;white-space:nowrap">--/--/----</span></div>
 </header>
 <main>
-<div id="pg-quickstart">
-<div id="quickstart" style="background:linear-gradient(135deg,#1565C0,#42A5F5);color:#fff;border-radius:12px;padding:26px 22px;margin-bottom:16px">
-<h1 style="font-size:26px;margin:0 0 10px">Meet your magic switchboard</h1>
-<p style="font-size:15px;line-height:1.6;margin:0">Imagine a helper that never forgets. Your switchboard can switch on your fairy lights when it gets dark, water your plants while you are still asleep, or keep a cosy corner warm for your pet. <strong>You tell your switchboard what to do, and you don’t need to know any programming.</strong></p>
+<p class="ptitle"><span id="title">Button</span> <a href="/gpio" style="font-size:12px;color:#1565C0;text-decoration:none;margin-left:10px" data-i18n="back">&larr; back</a></p>
+<div class="card" style="max-width:960px">
+<p style="font-weight:600;margin:0 0 6px;font-size:14px" data-i18n="btnp_rel">Relay</p>
+<div class="btnline" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px;margin-bottom:14px;border:1px solid #E3E8EF;border-radius:6px;background:#FAFAFA">
+<span style="color:#607D8B;font-size:12px" data-i18n="btnp_ctl">Controls relay</span><select id="r" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:110px"></select>
 </div>
-
-<div class="help-grid">
-
-<div class="card help-card">
-<span class="tag">Chapter 1</span>
-<h2>Give your switchboard hands</h2>
-<p>Your switchboard is the brain, and <strong>relays</strong> are its hands. A relay is a switch that the brain can flip by itself. You can have up to 16.</p>
-<ul>
-<li><strong>Plug in the hands.</strong> A little cable with four wires connects your switchboard to the relay board.</li>
-<li><strong>Wake your switchboard up.</strong> Plug in a USB cable, like charging a phone.</li>
-<li><strong>Name your relays.</strong> Give them names like “Fairy light”, “Plant shower” or “Steam engine”.</li>
-<li><strong>Choose the moment.</strong> Pick a time to start and a time to stop, choose the days and months, and press <strong>Save</strong>. That’s it! Each relay can have up to 8 timers.</li>
-</ul>
+<p style="font-weight:600;margin:0 0 6px;font-size:14px" data-i18n="btnp_press">Press</p>
+<div class="btnline" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px;margin-bottom:14px;border:1px solid #E3E8EF;border-radius:6px;background:#FAFAFA">
+<span style="color:#607D8B;font-size:12px" data-i18n="btnp_short">Short press</span><select id="sa" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:110px"></select>
+<span style="color:#607D8B;font-size:12px" data-i18n="btnp_long">Long press</span><select id="la" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:110px"></select>
+<span style="color:#607D8B;font-size:12px" data-i18n="btnp_after">after (s)</span><input id="lt" type="number" min="0" max="60" step="0.1" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:70px">
 </div>
-
-<div class="card help-card">
-<span class="tag">Chapter 2</span>
-<h2>Let’s get connected</h2>
-<p>Your switchboard can make its <strong>own WiFi</strong>, a tiny private network just for saying hello.</p>
-<ul>
-<li><strong>Find your switchboard.</strong> Open the WiFi list on your phone and tap your switchboard’s name.</li>
-<li><strong>Open the front door.</strong> Type <strong>192.168.4.1</strong> into your web browser. This number works like a house number that leads you to your switchboard.</li>
-<li><strong>Bring your switchboard home.</strong> On the <strong>WiFi</strong> page, choose your family’s WiFi and type the password. Then pick your time zone on the <strong>Time</strong> page.</li>
-<li><strong>Give a permanent address.</strong> This is called a <strong>static IP</strong>. Your switchboard then keeps the same house number, so you can always find your way back.</li>
-<li><strong>Add real buttons.</strong> A board for up to 16 push buttons stacks right on top. Press once to switch something, press again to go back to how things were set before.</li>
-</ul>
+<p style="font-weight:600;margin:0 0 6px;font-size:14px" data-i18n="btnp_times">Times in seconds</p>
+<div class="btnline" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px;margin-bottom:14px;border:1px solid #E3E8EF;border-radius:6px;background:#FAFAFA">
+<span style="color:#607D8B;font-size:12px" data-i18n="btnp_ontime">ON time</span><input id="on" type="number" min="1" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:70px">
+<span style="color:#607D8B;font-size:12px" data-i18n="dur_pon">Pulse ON</span><input id="pon" type="number" min="1" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:70px">
+<span style="color:#607D8B;font-size:12px" data-i18n="dur_poff">Pulse OFF</span><input id="poff" type="number" min="1" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:70px">
 </div>
-
-<div class="card help-card">
-<span class="tag">Chapter 3</span>
-<h2>Give your switchboard senses</h2>
-<p>You see, hear and feel. With up to 41 <strong>sensors</strong>, your switchboard can notice things too.</p>
-<ul>
-<li><strong>Notice things.</strong> Is the door open? Is the water tank full?</li>
-<li><strong>Feel the world.</strong> Is it warm, damp or bright?</li>
-<li><strong>Teach accuracy.</strong> If your switchboard says 21° but your good thermometer says 20°, you can correct the reading. This is called <strong>calibrating</strong>.</li>
-<li><strong>Make clever rules.</strong> “Switch on the fan, but only if it is too warm.” Now your switchboard isn’t just following the clock. <strong>Your switchboard is making decisions with your rules.</strong></li>
-</ul>
-<p><em>And that is how inventors begin: with one little idea and a switch that obeys.</em></p>
+<p style="font-weight:600;margin:0 0 6px;font-size:14px" data-i18n="btnp_end">End switch</p>
+<div class="btnline" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px;margin-bottom:14px;border:1px solid #E3E8EF;border-radius:6px;background:#FAFAFA">
+<span style="color:#607D8B;font-size:12px" data-i18n="btnp_stop">Stop sensor</span><select id="ss" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:110px"></select>
+<span style="color:#607D8B;font-size:12px" data-i18n="btnp_when">Stop when the sensor is</span><select id="sl" style="padding:6px 8px;border:1px solid #CFD8DC;border-radius:5px;font-size:12px;flex:1;min-width:110px"><option value="0">LOW</option><option value="1">HIGH</option></select>
 </div>
-
+<small style="display:block;margin-bottom:4px;color:#90A4AE;font-size:11px" data-i18n="btnp_n1">The end switch stops button runs and Manual ON. Auto uses its own conditions.</small>
+<small style="display:block;margin-bottom:4px;color:#90A4AE;font-size:11px" data-i18n="btnp_n2">ON time limits button ON and Manual ON (the shortest of this relay&rsquo;s buttons). It is also the x in &quot;ON for x seconds&quot;.</small>
+<small style="display:block;color:#90A4AE;font-size:11px" data-i18n="btnp_n3">An empty field disables that function.</small>
+<button type="button" class="btn bsave" onclick="save()" style="margin-top:16px">&#x1F4BE; <span data-i18n="save">Save</span></button>
 </div>
-</div>
-
-<div id="pg-info" style="display:none">
-<style>
-#pg-info .card{margin-bottom:14px}
-#pg-info table{width:100%;border-collapse:collapse;font-size:13px}
-#pg-info td,#pg-info th{border-bottom:1px solid #E3E8EF;padding:6px;text-align:left}
-.dg{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0}
-.bx{border:2px solid #1565C0;border-radius:10px;background:#E3F2FD;color:#0D47A1;padding:10px;text-align:center;font-size:12px;line-height:1.5}
-.bx b{display:block;font-size:14px}
-.ln{font-size:13px;font-weight:700;color:#607D8B;text-align:center}
-</style>
-
-<div class="card help-card">
-<h2>Meet the parts</h2>
-<figure style="text-align:center;margin:12px 0"><img src="/img/lilygo.webp" alt="LilyGO T-Display-S3" style="max-width:100%;width:320px"><figcaption>LilyGO T-Display-S3 · about €15–25</figcaption></figure>
-<p>The <strong>LilyGO</strong> is the brain of your switchboard. It is a small board with its own colour screen and WiFi. It remembers your timers, watches the clock, decides what to switch and serves the web pages you are reading now.</p>
-<p>The brain has only a few pins, so it gets helpers. Each helper is an <strong>MCP23017</strong> board, called MCP for short, which adds 16 connections. <strong>MCP1</strong> listens to your push buttons, <strong>MCP2</strong> switches the relays and <strong>MCP3</strong> listens to simple ON/OFF sensors.</p>
-<p>A <strong>relay</strong> is a switch that the brain can flip. A <strong>solid state relay (SSR)</strong> does this electronically, so it is silent and has no moving parts. It keeps the small brain side separate from the thing you switch.</p>
-<p>The <strong>DS3231 real time clock</strong> is optional. It is a tiny clock with its own battery, so your switchboard still knows the time after a power cut, even without internet.</p>
-<p><strong>Sensors</strong> are the senses of your switchboard. They report things such as temperature, light or whether a door is open.</p>
-</div>
-
-<div class="card help-card">
-<h2>Addresses: every part has its own door number</h2>
-<p>Several parts share the same two wires. This shared road is called <strong>I2C</strong>. Like houses in one street, each part needs its own number, called an address, so the brain knows whom it is speaking to. Two parts must never have the same number.</p>
-<p>An MCP board has three small settings named A0, A1 and A2. A <strong>0</strong> means connected to GND and a <strong>1</strong> means connected to 3V. You make the connection with a small <strong>solder blob</strong> across the pads, or with a jumper. Boards look different, so follow the printing on yours, and always unplug power first.</p>
-<div style="overflow-x:auto"><table>
-<tr><th>Part</th><th>Job</th><th>Address</th><th>Setting A2 A1 A0</th></tr>
-<tr><td>MCP1</td><td>Push buttons</td><td>0x20</td><td>0 0 0</td></tr>
-<tr><td>MCP2</td><td>Relays</td><td>0x21</td><td>0 0 1</td></tr>
-<tr><td>MCP3</td><td>Simple sensors</td><td>0x22</td><td>0 1 0</td></tr>
-<tr><td>DS3231</td><td>Clock</td><td>0x68</td><td>Fixed</td></tr>
-<tr><td>BME280</td><td>Climate</td><td>0x76 or 0x77</td><td>Set on its board</td></tr>
-<tr><td>BH1750</td><td>Light</td><td>0x23</td><td>ADDR to GND</td></tr>
-<tr><td>ADS1115 (up to 3)</td><td>Voltages</td><td>0x48, 0x49, 0x4A</td><td>ADDR to GND, 3V, SDA</td></tr>
-</table></div>
-</div>
-
-<div class="card help-card">
-<h2>Step 1: the brain, MCP2 and your first relay</h2>
-<div style="display:flex;flex-wrap:wrap;gap:14px;justify-content:center;text-align:center">
-<figure style="margin:0"><img src="/img/mcp23017.webp" alt="MCP23017 board" style="max-width:100%;width:260px"><figcaption>MCP23017 board · about €3–10</figcaption></figure>
-<figure style="margin:0"><img src="/img/ssr4.webp" alt="4 channel solid state relay board" style="max-width:100%;width:248px"><figcaption>4 channel SSR board · about €8–25</figcaption></figure>
-</div>
-<p><strong>The 4 channel relay board</strong> carries four solid state relays. Each has two screw terminals for the thing you switch, and the small green terminals take the signals from MCP2. Boards of this type are usually powered with 5 to 12 V DC and switch 24 to 380 V <strong>AC only</strong>, so they are not for DC model railways. The sellers’ 8 A rating is a maximum, so stay well below it.</p>
-<p><strong>High or low:</strong> small solder pads on the back choose whether a HIGH or a LOW signal switches a relay ON. They are usually set to LOW, so choose Active LOW on the <strong>GPIO</strong> page. MCP2 gives 3.3 V signals, so test that every relay also switches fully OFF. Check your seller’s data sheet for the input current.</p>
-<div class="dg">
-<div class="bx"><b>USB power</b>5 V supply</div><div class="ln">① →</div>
-<div class="bx"><b>LilyGO</b>3V · GND<br>pin 1 · pin 2</div><div class="ln">②③④⑤ →</div>
-<div class="bx"><b>MCP2 (0x21)</b>VCC · GND<br>SDA · SCL<br>A0</div><div class="ln">⑥⑦ →</div>
-<div class="bx"><b>SSR 1</b>input +<br>input −</div>
-</div>
-<p><strong>① USB cable:</strong> brings 5 V power from a USB supply or computer to the LilyGO.</p>
-<p><strong>② Power:</strong> LilyGO <strong>3V</strong> to MCP2 <strong>VCC</strong>. This feeds the helper board.</p>
-<p><strong>③ Ground:</strong> LilyGO <strong>GND</strong> to MCP2 <strong>GND</strong>. This is the common return path.</p>
-<p><strong>④ Data:</strong> LilyGO <strong>pin 1</strong> to MCP2 <strong>SDA</strong>. The messages travel here.</p>
-<p><strong>⑤ Clock:</strong> LilyGO <strong>pin 2</strong> to MCP2 <strong>SCL</strong>. This sets the rhythm of the messages.</p>
-<p><strong>⑥ Switch signal:</strong> MCP2 <strong>A0</strong> to the SSR <strong>input +</strong>. This tells relay 1 to switch.</p>
-<p><strong>⑦ Signal return:</strong> SSR <strong>input −</strong> to <strong>GND</strong>.</p>
-<p>Pins A0 to A7 are relays 1 to 8, and B0 to B7 are relays 9 to 16. Check that your SSR works with a 3.3 V signal. A ready made SSR board also needs its own supply. If a relay is ON when it should be OFF, change Active HIGH/LOW on the <strong>GPIO</strong> page. Use a DC SSR for DC things, such as a model railway, and an AC SSR for AC things.</p>
-</div>
-
-<div class="card help-card">
-<h2>Step 2: add your push buttons</h2>
-<div class="dg">
-<div class="bx"><b>LilyGO</b>brain</div><div class="ln">②③④⑤ →</div>
-<div class="bx"><b>MCP2 (0x21)</b>relays</div><div class="ln">⑧ →</div>
-<div class="bx"><b>MCP1 (0x20)</b>A0<br>GND</div><div class="ln">⑨⑩ →</div>
-<div class="bx"><b>Button 1</b>two contacts</div>
-</div>
-<p><strong>②③④⑤:</strong> the same four wires as in step 1.</p>
-<p><strong>⑧ Stack:</strong> before stacking, set MCP1 to 0x20. Then stack it on MCP2, so VCC, GND, SDA and SCL are passed on. Unplug power while you do this.</p>
-<p><strong>⑨ Button wire:</strong> one contact of the button to MCP1 <strong>A0</strong>.</p>
-<p><strong>⑩ Return wire:</strong> the other contact to <strong>GND</strong>. No resistor is needed.</p>
-<p>A0 to A7 are buttons 1 to 8, and B0 to B7 are buttons 9 to 16. Button 1 belongs to relay 1. Press once and the relay switches the other way. Press again and it returns to Auto or Manual, as set on the Relays page. A timer that starts or stops also ends button mode.</p>
-</div>
-
-<div class="card help-card">
-<h2>Step 3: give your switchboard senses</h2>
-<figure style="text-align:center;margin:12px 0"><img src="/img/bme280.webp" alt="BME280 sensor board" style="max-width:100%;width:220px"><figcaption>BME280 sensor board · about €5–12</figcaption></figure>
-<div style="overflow-x:auto">
-<div style="display:grid;grid-template-columns:repeat(5,max-content);gap:8px;align-items:center;margin:12px 0">
-<div class="bx"><b>LilyGO</b>3V · GND<br>pin 1 · pin 2</div><div class="ln">⑪⑫⑬⑭ →</div>
-<div class="bx"><b>MCP3 (0x22)</b>VCC · GND<br>SDA · SCL<br>A0 · GND</div><div class="ln">⑮⑯ →</div>
-<div class="bx"><b>Door contact</b>two wires</div>
-<div class="ln" style="grid-column:1">⑰⑱⑲⑳ ↓</div>
-<div class="bx" style="grid-column:1"><b>BME280 (0x76)</b>VCC · GND<br>SDA · SCL</div>
-</div>
-</div>
-<p><strong>⑪ Power:</strong> LilyGO <strong>3V</strong> to MCP3 <strong>VCC</strong>. This feeds the sensor helper.</p>
-<p><strong>⑫ Ground:</strong> LilyGO <strong>GND</strong> to MCP3 <strong>GND</strong>. This is the common return path.</p>
-<p><strong>⑬ Data:</strong> LilyGO <strong>pin 1</strong> to MCP3 <strong>SDA</strong>. MCP3 reports here what it senses.</p>
-<p><strong>⑭ Clock:</strong> LilyGO <strong>pin 2</strong> to MCP3 <strong>SCL</strong>. This keeps both in step.</p>
-<p><strong>⑮ Sensor wire:</strong> MCP3 <strong>A0</strong> to one side of the door contact.</p>
-<p><strong>⑯ Return wire:</strong> the other side of the contact to MCP3 <strong>GND</strong>. Open reads HIGH, closed reads LOW.</p>
-<p><strong>⑰ Power:</strong> LilyGO <strong>3V</strong> to BME280 <strong>VCC</strong>.</p>
-<p><strong>⑱ Ground:</strong> LilyGO <strong>GND</strong> to BME280 <strong>GND</strong>.</p>
-<p><strong>⑲ Data:</strong> LilyGO <strong>pin 1</strong> to BME280 <strong>SDA</strong>.</p>
-<p><strong>⑳ Clock:</strong> LilyGO <strong>pin 2</strong> to BME280 <strong>SCL</strong>.</p>
-<p>Wires ⑲ and ⑳ share pins 1 and 2 with the MCP boards. That is how I2C works: everyone uses the same road and answers to its own address. The BME280 measures temperature, humidity and air pressure. The similar looking BMP280 does not work with this software. Restart the switchboard after adding parts.</p>
-<p><strong>Calibration</strong> means teaching a sensor to be accurate. On the <strong>Sensors</strong> page, press ⚙. “Raw” is what the sensor reports and “scaled” is what you see. If your switchboard shows 21° but a trusted thermometer shows 20°, keep raw low at −40 and raw high at 85, then set scaled low to −41 and scaled high to 84. Every reading is now 1° lower.</p>
-<p><strong>Conditions</strong> are your own rules. On the <strong>Relays</strong> page, press <strong>Cond</strong> in a timer and choose, for example, temperature “is less than” 18. The heater then runs only when the timer is active and it is cold. You can add up to 10 rules to a timer, and all must be true.</p>
-</div>
-
-<div class="card help-card">
-<h2>More senses to choose from</h2>
-<p>I2C parts use the same four wires as above. SPI parts use pin 12 (clock), pin 11 (to the sensor), pin 13 (from the sensor) and one extra CS wire each.</p>
-<div style="overflow-x:auto"><table>
-<tr><th>Board or sensor</th><th>What it does</th><th>Connection</th></tr>
-<tr><td>MCP3</td><td>16 ON/OFF contacts, such as doors and level switches</td><td>I2C</td></tr>
-<tr><td>BME280</td><td>Temperature, humidity, air pressure</td><td>I2C</td></tr>
-<tr><td>BH1750</td><td>Brightness, for lights at dusk</td><td>I2C</td></tr>
-<tr><td>ADS1115</td><td>4 voltage inputs per board, 12 in total</td><td>I2C</td></tr>
-<tr><td>MAX31865 + PT100 (3-wire)</td><td>Precise temperature</td><td>SPI, CS pin 10</td></tr>
-<tr><td>MCP3008</td><td>8 voltage inputs</td><td>SPI, CS pin 21</td></tr>
-</table></div>
-<p>Voltage inputs must stay between 0 and 3.3 V. Pin 21 is meant for the LilyGO without touchscreen.</p>
-</div>
-
-<div class="card help-card">
-<h2>All pinouts</h2>
-<p><strong>LilyGO side pins</strong>, listed in order along each side. Always compare with the printing on your board.</p>
-<div style="overflow-x:auto"><table>
-<tr><th>No.</th><th>Side P2</th><th>Used for</th><th>Side P1</th><th>Used for</th></tr>
-<tr><td>1</td><td>3V</td><td>Power for helpers</td><td>GND</td><td>Ground</td></tr>
-<tr><td>2</td><td>1</td><td>I2C data (SDA)</td><td>GND</td><td>Ground</td></tr>
-<tr><td>3</td><td>2</td><td>I2C clock (SCL)</td><td>43</td><td>Free (serial TX)</td></tr>
-<tr><td>4</td><td>3</td><td>Free, special at start-up</td><td>44</td><td>Free (serial RX)</td></tr>
-<tr><td>5</td><td>10</td><td>MAX31865 CS</td><td>18</td><td>Free</td></tr>
-<tr><td>6</td><td>11</td><td>SPI to sensor</td><td>17</td><td>Free</td></tr>
-<tr><td>7</td><td>12</td><td>SPI clock</td><td>21</td><td>MCP3008 CS</td></tr>
-<tr><td>8</td><td>13</td><td>SPI from sensor</td><td>16</td><td>Free</td></tr>
-<tr><td>9</td><td>NC</td><td>Not connected</td><td>NC</td><td>Not connected</td></tr>
-<tr><td>10</td><td>NC</td><td>Not connected</td><td>GND</td><td>Ground</td></tr>
-<tr><td>11</td><td>GND</td><td>Ground</td><td>GND</td><td>Ground</td></tr>
-<tr><td>12</td><td>5V</td><td>USB power</td><td>3V</td><td>Power for helpers</td></tr>
-</table></div>
-<p><strong>On the LilyGO itself:</strong> pin 0 is the BOOT button, pin 14 the second button and pin 15 powers the screen. You do not wire these.</p>
-<p><strong>MCP boards</strong> (pins printed along the board edges):</p>
-<div style="overflow-x:auto"><table>
-<tr><th>MCP pins</th><th>MCP1 (0x20)</th><th>MCP2 (0x21)</th><th>MCP3 (0x22)</th></tr>
-<tr><td>A0 to A7</td><td>Buttons 1–8</td><td>Relays 1–8</td><td>Sensors 1–8</td></tr>
-<tr><td>B0 to B7</td><td>Buttons 9–16</td><td>Relays 9–16</td><td>Sensors 9–16</td></tr>
-<tr><td>VCC, GND</td><td colspan="3">LilyGO 3V and GND</td></tr>
-<tr><td>SDA, SCL</td><td colspan="3">LilyGO pin 1 and pin 2</td></tr>
-</table></div>
-<p><strong>SPI boards</strong> (names can differ a little between makers):</p>
-<div style="overflow-x:auto"><table>
-<tr><th>LilyGO</th><th>MAX31865</th><th>MCP3008</th></tr>
-<tr><td>3V</td><td>VIN</td><td>VDD and VREF</td></tr>
-<tr><td>GND</td><td>GND</td><td>AGND and DGND</td></tr>
-<tr><td>12</td><td>CLK</td><td>CLK</td></tr>
-<tr><td>11</td><td>SDI</td><td>DIN</td></tr>
-<tr><td>13</td><td>SDO</td><td>DOUT</td></tr>
-<tr><td>10</td><td>CS</td><td>—</td></tr>
-<tr><td>21</td><td>—</td><td>CS</td></tr>
-</table></div>
-<p><strong>Inputs on the sensor boards:</strong> ADS1115 pins A0 to A3 appear as “Sensor I2C 21” to “32” across three boards. MCP3008 pins CH0 to CH7 appear as “Sensor SPI 2” to “9”. The PT100 is “Sensor SPI 1”. BH1750, BME280 and the clock use only VCC, GND, SDA and SCL.</p>
-</div>
-
-<div class="card help-card">
-<h2>Power: enough for everyone</h2>
-<p>A good 5 V USB supply powers the LilyGO. Its <strong>3V pin</strong> then shares a little of that power with the helpers. Treat it as <strong>100 mA at most</strong>. That is fine for the MCP boards and a few small sensors, but not for relay boards, motors or lamps.</p>
-<p>Give a relay board its own supply, with the voltage printed on it. Add up what all SSR inputs need when they are ON together, and keep each MCP below 125 mA in total. Join the GND of a separate supply to the LilyGO GND, unless the board’s instructions say its inputs are fully isolated.</p>
-</div>
-
-<div class="card help-card">
-<h2>Good to know</h2>
-<p>Keep the I2C wires short and away from mains cables. Without the clock module or internet, set the time again after a power cut. The two dots at the top right show WiFi (left) and time (right), and green is good. Holding the BOOT button for 5 seconds resets to factory settings and erases your settings.</p>
-<p style="margin-top:24px">⚡ <strong>Warning:</strong> mains electricity is dangerous and can kill. Always ask a qualified electrician to connect anything that uses it, and put everything in a closed box.</p>
-</div>
-</div>
-
-<div id="pg-about" style="display:none">
-<div class="card help-card">
-<h2>About your switchboard</h2>
-<p style="font-size:16px">A small board, a little colour screen, and a lot of possibilities.</p>
-<p>This switchboard began as a timer and grew into a helper that can <strong>keep time, sense and decide</strong>. It can light a room, water a plant, run a model railway or keep a corner warm, and you set it all up in your web browser.</p>
-<p><strong>What makes it special</strong></p>
-<ul>
-<li>Up to 16 relays, each with 8 timers.</li>
-<li>Push buttons for when you want to decide by hand.</li>
-<li>Sensors and conditions, so it reacts to the world around it.</li>
-<li>Duration and pulsing, for gentle regulation and extra safety.</li>
-<li>Its own web pages, with no cloud account needed.</li>
-</ul>
-<p><em>It is made to be explored. Try an idea, watch what happens, and make it better.</em></p>
-
-<h2 style="margin-top:22px">Who made it</h2>
-<p>By <strong>Lisa Price</strong>, building on the 16-channel timer by <strong>Raff Alds</strong>.</p>
-<p>This is free software under the <strong>GPLv3</strong> licence: you may use, study, change and share it. If you pass it on, pass on the same freedoms and the source code too.</p>
-
-<h2 style="margin-top:22px">Support this project</h2>
-<p>You can download the code from Github: https://github.com/Tinkermaid/Timer-Relay-16-Channel</p>
-<p>This program is large, nearly 10.000 Lines of code. Despite AI it was still weeks of work. If you like my Universal switch board or use it, a small donation would be very much appreciated.</p>
-<p>Please donate via Paypal to:</p>
-<p style="font-size:18px"><a href="https://www.paypal.com/donate/?business=Lisas4%40hotmail.com" target="_blank" rel="noopener">Lisas4@hotmail.com</a></p>
-<p>If you want to write me, you can send E-mail to :</p>
-<p><a href="mailto:LisaLP@gmx.net">LisaLP[at]gmx[dot]net</a></</p>
-
-<p style="font-size:12px;color:#90A4AE">It comes without any warranty. Mains wiring belongs in the hands of a qualified electrician.</p>
-</div>
-</div>
-
-<script>
-function showHelpPage(){
-  const h = location.hash.slice(1);
-  const page = (h === 'info' || h === 'about') ? h : 'quickstart';
-  ['quickstart','info','about'].forEach(n => {
-    document.getElementById('pg-' + n).style.display = (n === page) ? '' : 'none';
-  });
-  window.scrollTo(0, 0);
-}
-window.addEventListener('hashchange', showHelpPage);
-showHelpPage();
-</script>
 </main>
+<div id="toast"></div>
 <script>
-function tick(){
-  if(tick._inflight) return;
-  tick._inflight = true;
-  fetch('/api/time').then(r=>r.json()).then(d=>{
-    tick._inflight = false;
-    const c=document.getElementById('clk'); if(c) c.textContent=d.time||'--:--:--';
-    const de=document.getElementById('date');
-    if(de) de.textContent=(d.weekday?d.weekday+' ':'')+(d.date||'--/--/----');
-    const w=document.querySelector('.wd'), t=document.querySelector('.td');
-    if(w) w.className='dot '+(d.wifi?'g':'r');
-    if(t){
-      let tc='y';
-      const auth=(typeof d.authority==='string'&&d.authority)?d.authority:d.timeSource;
-      if(auth==='ntp') tc=(d.authorityStale===true)?'y':'g';
-      else if(auth==='browser') tc='y';
-      else if(auth==='ds3231') tc='g';
-      else if(auth==='internal_rtc') tc='y';
-      else if(auth==='rtc') tc=(d.rtcPresent===true)?'g':'y';
-      else tc='y';
-      t.className='dot '+tc;
-    }
-  }).catch(()=>{ tick._inflight=false; });
+const $=i=>document.getElementById(i);
+const b=Math.min(15,Math.max(0,+(new URLSearchParams(location.search).get('b')||0)));
+const ACT=[0,1,2,3,4,5].map(i=>tr('btnp_a'+i));
+function toast(m,ok=true){const t=$('toast');t.textContent=m;t.className='show '+(ok?'ok':'er');setTimeout(()=>t.className='',3000);}
+function add(id,v,text){const o=document.createElement('option');o.value=v;o.textContent=text;$(id).appendChild(o);}
+const get=u=>fetch(u).then(r=>r.json());
+ACT.forEach((t,i)=>{if(i<5)add('sa',i,t);add('la',i,t);});
+Promise.all([get('/api/btncfg'),get('/api/relays'),get('/api/sensors')]).then(([cfg,rel,sen])=>{
+  const c=cfg[b];
+  $('title').textContent=tr('btn_n',b+1);
+  rel.forEach((x,i)=>{if(!x.hidden||i===c.r)add('r',i,x.name||tr('relay_n',i+1));});
+  add('ss',255,tr('chg_none'));
+  for(let i=0;i<16;i++)add('ss',i,(sen[i]&&sen[i].name)||tr('ren_sensor_n',i+1));
+  ['r','sa','la','ss','sl','on','pon','poff'].forEach(k=>$(k).value=c[k]);
+  $('lt').value=c.lt<0?'':c.lt/1000;
+  ['on','pon','poff'].forEach(k=>{if(!c[k])$(k).value='';});
+}).catch(()=>toast(tr('t_load_err'),false));
+function save(){
+  const d={b:b};
+  ['r','sa','la','ss','sl','on','pon','poff'].forEach(k=>d[k]=$(k).value);
+  d.lt=$('lt').value===''?'':Math.round($('lt').value*1000);
+  fetch('/api/btncfg',{method:'POST',body:new URLSearchParams(d)})
+    .then(r=>toast(tr(r.ok?'saved':'failed'),r.ok)).catch(()=>toast(tr('error'),false));
 }
-setInterval(tick,1000); tick();
-</script>
-</body></html>)raw";
+</script></body></html>)raw";

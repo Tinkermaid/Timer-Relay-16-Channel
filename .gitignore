@@ -7,3 +7,5 @@ secrets.local.h
 *~
 .DS_Store
 Thumbs.db
+*.bak/
+apply_*.py
